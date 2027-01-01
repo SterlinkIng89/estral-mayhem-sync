@@ -12,6 +12,7 @@ import (
 	"github.com/SterlinkIng89/estral-mayhem-sync/internal/autostart"
 	"github.com/SterlinkIng89/estral-mayhem-sync/internal/config"
 	"github.com/SterlinkIng89/estral-mayhem-sync/internal/lcu"
+	"github.com/SterlinkIng89/estral-mayhem-sync/internal/link"
 	"github.com/SterlinkIng89/estral-mayhem-sync/internal/logging"
 	"github.com/SterlinkIng89/estral-mayhem-sync/internal/pairing"
 	"github.com/SterlinkIng89/estral-mayhem-sync/internal/queue"
@@ -335,12 +336,28 @@ func (a *agent) runConnectedSession(ctx context.Context, cfg config.Config, lf l
 		connCancel()
 	}()
 
-	a.updateStatus(tray.StateConnected, "Connected")
-	syncErr := agentsync.Run(connCtx, agentsync.Deps{
-		Client:   client,
-		Queue:    a.queue,
-		Uploader: up,
-		Events:   events,
+	synced := false
+	var syncErr error
+	unauthorized = runLinkedSession(connCtx, sessionDeps{
+		identity: client.Identity,
+		link: func(c context.Context, id lcu.Identity) (link.Status, error) {
+			return link.Link(c, cfg.APIBase, cfg.Token, id)
+		},
+		setStatus: a.updateStatus,
+		logf:      a.logger.Printf,
+		runSync: func() {
+			synced = true
+			a.updateStatus(tray.StateConnected, "Connected")
+			syncErr = agentsync.Run(connCtx, agentsync.Deps{
+				Client:   client,
+				Queue:    a.queue,
+				Uploader: up,
+				Events:   events,
+			})
+		},
+		waitReconnect: func() {
+			drainEvents(ctx, connCtx, events)
+		},
 	})
 
 	connCancel()
@@ -350,12 +367,15 @@ func (a *agent) runConnectedSession(ctx context.Context, cfg config.Config, lf l
 		return false
 	}
 
-	if errors.Is(syncErr, agentsync.ErrUnauthorized) {
+	if unauthorized || errors.Is(syncErr, agentsync.ErrUnauthorized) {
 		return true
 	}
 
 	if listenErr != nil && !errors.Is(listenErr, context.Canceled) {
 		a.logger.Printf("LCU listener disconnected: %v", listenErr)
+	}
+	if !synced {
+		return false
 	}
 	if syncErr != nil && !errors.Is(syncErr, context.Canceled) {
 		a.logger.Printf("sync loop error: %v", syncErr)
