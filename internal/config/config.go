@@ -11,13 +11,26 @@ import (
 	"strings"
 )
 
-// DefaultAPIBase is the default Estral Insight API base URL.
+// Mode selects the runtime environment ("dev" or "prod").
+// Release builds override it to "prod" via -ldflags.
+var Mode = "dev"
+
+// DefaultAPIBase is the default production Estral Insight API base URL.
 var DefaultAPIBase = "https://endpoints.estralinsight.com"
 
+// DefaultDevAPIBase is the default local development API base URL.
+var DefaultDevAPIBase = "http://localhost:3001"
+
 const (
-	dirName  = "EstralMayhemSync"
-	fileName = "config.json"
+	dirName    = "EstralMayhemSync"
+	devDirName = "EstralMayhemSync-Dev"
+	fileName   = "config.json"
 )
+
+// IsDev reports whether the agent is running in development mode.
+func IsDev() bool {
+	return Mode == "dev"
+}
 
 // Config holds persisted agent settings and the device pairing token.
 type Config struct {
@@ -27,8 +40,12 @@ type Config struct {
 }
 
 func defaultConfig() Config {
+	apiBase := DefaultAPIBase
+	if IsDev() {
+		apiBase = DefaultDevAPIBase
+	}
 	return Config{
-		APIBase: DefaultAPIBase,
+		APIBase: apiBase,
 	}
 }
 
@@ -37,10 +54,14 @@ func configDir() (string, error) {
 	if appData == "" {
 		return "", errors.New("config: APPDATA environment variable is not set")
 	}
-	return filepath.Join(appData, dirName), nil
+	name := dirName
+	if IsDev() {
+		name = devDirName
+	}
+	return filepath.Join(appData, name), nil
 }
 
-// Dir returns %APPDATA%\EstralMayhemSync, creating it with mode 0700 if needed.
+// Dir returns the environment-specific %APPDATA% directory, creating it with mode 0700 if needed.
 func Dir() (string, error) {
 	dir, err := configDir()
 	if err != nil {

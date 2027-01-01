@@ -31,7 +31,7 @@ jobs:
           INSIGHT_API_BASE: ${{ vars.INSIGHT_API_BASE }}
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          $ldflags = "-H=windowsgui -s -w -X main.version=$env:TAG"
+          $ldflags = "-H=windowsgui -s -w -X main.version=$env:TAG -X github.com/SterlinkIng89/estral-mayhem-sync/internal/config.Mode=prod"
           if ($env:INSIGHT_API_BASE) {
             $ldflags = "$ldflags -X github.com/SterlinkIng89/estral-mayhem-sync/internal/config.DefaultAPIBase=$env:INSIGHT_API_BASE"
           }

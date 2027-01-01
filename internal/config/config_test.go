@@ -10,7 +10,82 @@ import (
 	"github.com/SterlinkIng89/estral-mayhem-sync/internal/config"
 )
 
+func setMode(t *testing.T, mode string) {
+	t.Helper()
+	orig := config.Mode
+	config.Mode = mode
+	t.Cleanup(func() {
+		config.Mode = orig
+	})
+}
+
+func TestDefaultModeIsDev(t *testing.T) {
+	if config.Mode != "dev" {
+		t.Fatalf("Mode = %q, want %q", config.Mode, "dev")
+	}
+	if !config.IsDev() {
+		t.Fatal("IsDev() = false, want true when Mode is dev")
+	}
+}
+
+func TestDefaultDevAPIBaseIsLocalhostURL(t *testing.T) {
+	const want = "http://localhost:3001"
+	if config.DefaultDevAPIBase != want {
+		t.Fatalf("DefaultDevAPIBase = %q, want %q", config.DefaultDevAPIBase, want)
+	}
+}
+
+func TestDirAndLoadInDevMode(t *testing.T) {
+	setMode(t, "dev")
+	appData := t.TempDir()
+	t.Setenv("APPDATA", appData)
+
+	gotDir, err := config.Dir()
+	if err != nil {
+		t.Fatalf("Dir() unexpected error: %v", err)
+	}
+	wantDir := filepath.Join(appData, "EstralMayhemSync-Dev")
+	if gotDir != wantDir {
+		t.Fatalf("Dir() = %q, want %q", gotDir, wantDir)
+	}
+
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("Load() unexpected error: %v", err)
+	}
+	if cfg.APIBase != config.DefaultDevAPIBase {
+		t.Fatalf("Load().APIBase = %q, want %q", cfg.APIBase, config.DefaultDevAPIBase)
+	}
+}
+
+func TestDirAndLoadInProdMode(t *testing.T) {
+	setMode(t, "prod")
+	if config.IsDev() {
+		t.Fatal("IsDev() = true, want false when Mode is prod")
+	}
+	appData := t.TempDir()
+	t.Setenv("APPDATA", appData)
+
+	gotDir, err := config.Dir()
+	if err != nil {
+		t.Fatalf("Dir() unexpected error: %v", err)
+	}
+	wantDir := filepath.Join(appData, "EstralMayhemSync")
+	if gotDir != wantDir {
+		t.Fatalf("Dir() = %q, want %q", gotDir, wantDir)
+	}
+
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("Load() unexpected error: %v", err)
+	}
+	if cfg.APIBase != config.DefaultAPIBase {
+		t.Fatalf("Load().APIBase = %q, want %q", cfg.APIBase, config.DefaultAPIBase)
+	}
+}
+
 func TestDirCreatesDirectoryWithAPPDATA(t *testing.T) {
+	setMode(t, "prod")
 	appData := t.TempDir()
 	t.Setenv("APPDATA", appData)
 
@@ -42,6 +117,7 @@ func TestDirErrorsWhenAPPDATAMissing(t *testing.T) {
 }
 
 func TestLoadReturnsDefaultsWhenMissing(t *testing.T) {
+	setMode(t, "prod")
 	t.Setenv("APPDATA", t.TempDir())
 
 	cfg, err := config.Load()
@@ -61,6 +137,7 @@ func TestLoadReturnsDefaultsWhenMissing(t *testing.T) {
 }
 
 func TestSaveAndLoadRoundTrip(t *testing.T) {
+	setMode(t, "prod")
 	appData := t.TempDir()
 	t.Setenv("APPDATA", appData)
 
@@ -99,6 +176,7 @@ func TestSaveAndLoadRoundTrip(t *testing.T) {
 }
 
 func TestSaveAtomicLeavesNoTempFilesAndOverwrites(t *testing.T) {
+	setMode(t, "prod")
 	appData := t.TempDir()
 	t.Setenv("APPDATA", appData)
 
@@ -143,6 +221,7 @@ func TestSaveAtomicLeavesNoTempFilesAndOverwrites(t *testing.T) {
 }
 
 func TestLoadReturnsErrorOnMalformedJSON(t *testing.T) {
+	setMode(t, "prod")
 	appData := t.TempDir()
 	t.Setenv("APPDATA", appData)
 
@@ -168,6 +247,7 @@ func TestDefaultAPIBaseIsProductionURL(t *testing.T) {
 
 func writeTestConfigJSON(t *testing.T, apiBase string) {
 	t.Helper()
+	setMode(t, "prod")
 	appData := t.TempDir()
 	t.Setenv("APPDATA", appData)
 
