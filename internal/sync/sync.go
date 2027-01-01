@@ -49,13 +49,25 @@ var (
 	_ Uploader = (*uploader.Uploader)(nil)
 )
 
+// SyncEvent describes a match uploaded or confirmed as already present.
+type SyncEvent struct {
+	GameID     int64
+	PlatformID string
+	Duplicate  bool
+	At         time.Time
+}
+
 // Deps holds dependencies for Backfill and Run.
 type Deps struct {
-	Client   Client
-	Queue    Queue
-	Uploader Uploader
-	Events   <-chan lcu.PhaseEvent
-	Platform string
+	Client       Client
+	Queue        Queue
+	Uploader     Uploader
+	Events       <-chan lcu.PhaseEvent
+	Platform     string
+	OnSyncStart  func()
+	OnSyncIdle   func()
+	OnMatchEvent func(SyncEvent)
+	OnCheckDone  func(foundNew int)
 }
 
 // Backfill lists recent matches from the LCU and enqueues queueId 2400 matches.
@@ -127,16 +139,29 @@ func enqueueRange(ctx context.Context, d Deps, begin, end int) error {
 	if err != nil {
 		return err
 	}
+	foundNew := 0
 	for _, m := range matches {
 		if m.QueueID != mayhemQueueID {
 			continue
 		}
-		d.Queue.Enqueue(m.GameID, resolvePlatform(m.PlatformID, d.Platform))
+		if d.Queue.Enqueue(m.GameID, resolvePlatform(m.PlatformID, d.Platform)) {
+			foundNew++
+		}
+	}
+	if d.OnCheckDone != nil {
+		d.OnCheckDone(foundNew)
 	}
 	return nil
 }
 
 func drainQueue(ctx context.Context, d Deps) error {
+	started := false
+	defer func() {
+		if started && d.OnSyncIdle != nil {
+			d.OnSyncIdle()
+		}
+	}()
+
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -145,6 +170,13 @@ func drainQueue(ctx context.Context, d Deps) error {
 		item, ok := d.Queue.Next()
 		if !ok {
 			return nil
+		}
+
+		if !started {
+			started = true
+			if d.OnSyncStart != nil {
+				d.OnSyncStart()
+			}
 		}
 
 		raw, err := d.Client.Game(ctx, item.GameID)
@@ -164,7 +196,17 @@ func drainQueue(ctx context.Context, d Deps) error {
 		platform := resolvePlatform(item.PlatformID, d.Platform)
 		res, _ := d.Uploader.Send(ctx, platform, item.GameID, raw)
 		switch res {
-		case uploader.Created, uploader.Duplicate, uploader.Rejected:
+		case uploader.Created, uploader.Duplicate:
+			_ = d.Queue.MarkSent(item.GameID)
+			if d.OnMatchEvent != nil {
+				d.OnMatchEvent(SyncEvent{
+					GameID:     item.GameID,
+					PlatformID: platform,
+					Duplicate:  res == uploader.Duplicate,
+					At:         time.Now(),
+				})
+			}
+		case uploader.Rejected:
 			_ = d.Queue.MarkSent(item.GameID)
 		case uploader.Unauthorized:
 			return ErrUnauthorized

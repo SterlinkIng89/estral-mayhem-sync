@@ -18,9 +18,15 @@ const (
 
 // Config holds persisted agent settings and the device pairing token.
 type Config struct {
-	APIBase   string `json:"apiBase"`
-	Token     string `json:"token"`
-	AutoStart bool   `json:"autoStart"`
+	APIBase              string `json:"apiBase"`
+	Token                string `json:"token"`
+	AutoStart            bool   `json:"autoStart"`
+	NotificationsEnabled *bool  `json:"notificationsEnabled,omitempty"`
+}
+
+// NotificationsOn reports whether desktop notifications are enabled (default true).
+func (c Config) NotificationsOn() bool {
+	return c.NotificationsEnabled == nil || *c.NotificationsEnabled
 }
 
 func defaultConfig() Config {

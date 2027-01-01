@@ -497,3 +497,164 @@ func TestRunCapturesNewGameOnEndOfGameEvent(t *testing.T) {
 		t.Fatalf("sent IDs = %v, want [1772974944]", got)
 	}
 }
+
+func TestRunEmitsLifecycleAndMatchEvents(t *testing.T) {
+	gameFixture := loadFixtureGame(t)
+
+	client := &fakeClient{
+		summoner: lcu.Summoner{PUUID: "puuid-1"},
+		matches: []lcu.MatchSummary{
+			{GameID: 1, QueueID: 2400, PlatformID: "LA1"},
+			{GameID: 2, QueueID: 2400, PlatformID: ""},
+			{GameID: 3, QueueID: 2400, PlatformID: "LA1"},
+			{GameID: 4, QueueID: 450, PlatformID: "LA1"},
+		},
+		games: map[int64]json.RawMessage{
+			1: gameFixture,
+			2: gameFixture,
+			3: gameFixture,
+		},
+	}
+	q := newFakeQueue()
+	up := newFakeUploader(uploader.Created)
+	up.results[2] = uploader.Duplicate
+	up.results[3] = uploader.Rejected
+
+	var order []string
+	var matchEvents []SyncEvent
+	var checkCounts []int
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	err := Run(ctx, Deps{
+		Client:   client,
+		Queue:    q,
+		Uploader: up,
+		Events:   make(chan lcu.PhaseEvent),
+		Platform: "NA1",
+		OnCheckDone: func(foundNew int) {
+			order = append(order, "check")
+			checkCounts = append(checkCounts, foundNew)
+		},
+		OnSyncStart: func() {
+			order = append(order, "start")
+		},
+		OnMatchEvent: func(ev SyncEvent) {
+			order = append(order, "match")
+			matchEvents = append(matchEvents, ev)
+		},
+		OnSyncIdle: func() {
+			order = append(order, "idle")
+			cancel()
+		},
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run() error = %v, want context.Canceled", err)
+	}
+
+	if len(checkCounts) != 1 || checkCounts[0] != 3 {
+		t.Fatalf("checkCounts = %v, want [3]", checkCounts)
+	}
+	wantOrder := []string{"check", "start", "match", "match", "idle"}
+	if len(order) != len(wantOrder) {
+		t.Fatalf("callback order = %v, want %v", order, wantOrder)
+	}
+	for i := range wantOrder {
+		if order[i] != wantOrder[i] {
+			t.Fatalf("callback order = %v, want %v", order, wantOrder)
+		}
+	}
+	if len(matchEvents) != 2 {
+		t.Fatalf("matchEvents len = %d, want 2", len(matchEvents))
+	}
+	if matchEvents[0].GameID != 1 || matchEvents[0].PlatformID != "LA1" || matchEvents[0].Duplicate || matchEvents[0].At.IsZero() {
+		t.Fatalf("matchEvents[0] = %+v, want {GameID:1 PlatformID:LA1 Duplicate:false At:non-zero}", matchEvents[0])
+	}
+	if matchEvents[1].GameID != 2 || matchEvents[1].PlatformID != "NA1" || !matchEvents[1].Duplicate || matchEvents[1].At.IsZero() {
+		t.Fatalf("matchEvents[1] = %+v, want {GameID:2 PlatformID:NA1 Duplicate:true At:non-zero}", matchEvents[1])
+	}
+}
+
+func TestBackfillEmitsCheckDoneWithNewCount(t *testing.T) {
+	client := &fakeClient{
+		summoner: lcu.Summoner{PUUID: "puuid-1"},
+		matches: []lcu.MatchSummary{
+			{GameID: 100, QueueID: 2400, PlatformID: "LA1"},
+			{GameID: 101, QueueID: 2400, PlatformID: "LA1"},
+			{GameID: 102, QueueID: 450, PlatformID: "LA1"},
+		},
+	}
+	q := newFakeQueue()
+	var counts []int
+	deps := Deps{
+		Client: client,
+		Queue:  q,
+		OnCheckDone: func(foundNew int) {
+			counts = append(counts, foundNew)
+		},
+	}
+
+	if err := Backfill(context.Background(), deps); err != nil {
+		t.Fatalf("first Backfill() error: %v", err)
+	}
+	if err := Backfill(context.Background(), deps); err != nil {
+		t.Fatalf("second Backfill() error: %v", err)
+	}
+
+	if len(counts) != 2 || counts[0] != 2 || counts[1] != 0 {
+		t.Fatalf("OnCheckDone counts = %v, want [2 0]", counts)
+	}
+}
+
+func TestDrainQueueEmptyDoesNotEmitStartOrIdle(t *testing.T) {
+	starts, idles := 0, 0
+	err := drainQueue(context.Background(), Deps{
+		Queue:       newFakeQueue(),
+		OnSyncStart: func() { starts++ },
+		OnSyncIdle:  func() { idles++ },
+	})
+	if err != nil {
+		t.Fatalf("drainQueue() error: %v", err)
+	}
+	if starts != 0 || idles != 0 {
+		t.Fatalf("starts=%d idles=%d, want 0, 0", starts, idles)
+	}
+}
+
+func TestDrainQueueBalancesStartAndIdleOnRetryAndUnauthorized(t *testing.T) {
+	gameFixture := loadFixtureGame(t)
+	cases := []struct {
+		name    string
+		res     uploader.Result
+		wantErr error
+	}{
+		{name: "retry", res: uploader.Retry, wantErr: nil},
+		{name: "unauthorized", res: uploader.Unauthorized, wantErr: ErrUnauthorized},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			q := newFakeQueue()
+			q.Enqueue(42, "LA1")
+			starts, idles, matches := 0, 0, 0
+
+			err := drainQueue(context.Background(), Deps{
+				Client: &fakeClient{
+					games: map[int64]json.RawMessage{42: gameFixture},
+				},
+				Queue:        q,
+				Uploader:     newFakeUploader(tc.res),
+				OnSyncStart:  func() { starts++ },
+				OnSyncIdle:   func() { idles++ },
+				OnMatchEvent: func(SyncEvent) { matches++ },
+			})
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("drainQueue() error = %v, want %v", err, tc.wantErr)
+			}
+			if starts != 1 || idles != 1 || matches != 0 {
+				t.Fatalf("starts=%d idles=%d matches=%d, want 1, 1, 0", starts, idles, matches)
+			}
+		})
+	}
+}
