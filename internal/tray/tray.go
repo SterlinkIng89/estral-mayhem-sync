@@ -2,6 +2,7 @@ package tray
 
 import (
 	_ "embed"
+	"time"
 
 	"github.com/getlantern/systray"
 )
@@ -48,6 +49,18 @@ func iconForState(s State) []byte {
 // Once the menu is ready, ready is invoked with a setter that updates the
 // tray icon, tooltip, and status menu line.
 func Run(a Actions, ready func(set func(State, string))) {
+	var onReady func(setStatus func(State, string), setLastSync func(time.Time))
+	if ready != nil {
+		onReady = func(setStatus func(State, string), _ func(time.Time)) {
+			ready(setStatus)
+		}
+	}
+	RunWithLastSync(a, onReady)
+}
+
+// RunWithLastSync starts the system tray event loop and invokes ready with
+// setters for the status line/icon and the last successful sync timestamp.
+func RunWithLastSync(a Actions, ready func(setStatus func(State, string), setLastSync func(time.Time))) {
 	done := make(chan struct{})
 
 	onReady := func() {
@@ -57,6 +70,9 @@ func Run(a Actions, ready func(set func(State, string))) {
 
 		mStatus := systray.AddMenuItem("Idle", "Current agent status")
 		mStatus.Disable()
+
+		mLastSync := systray.AddMenuItem(FormatLastSync(time.Time{}), "Last successful match upload")
+		mLastSync.Disable()
 
 		systray.AddSeparator()
 
@@ -68,7 +84,7 @@ func Run(a Actions, ready func(set func(State, string))) {
 
 		mQuit := systray.AddMenuItem("Quit", "Exit Estral Mayhem Sync")
 
-		set := func(s State, status string) {
+		setStatus := func(s State, status string) {
 			systray.SetIcon(iconForState(s))
 			if status != "" {
 				mStatus.SetTitle(status)
@@ -76,6 +92,10 @@ func Run(a Actions, ready func(set func(State, string))) {
 			} else {
 				systray.SetTooltip("Estral Mayhem Sync")
 			}
+		}
+
+		setLastSync := func(t time.Time) {
+			mLastSync.SetTitle(FormatLastSync(t))
 		}
 
 		go func() {
@@ -111,7 +131,7 @@ func Run(a Actions, ready func(set func(State, string))) {
 		}()
 
 		if ready != nil {
-			ready(set)
+			ready(setStatus, setLastSync)
 		}
 	}
 
