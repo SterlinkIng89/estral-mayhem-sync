@@ -20,6 +20,8 @@ import (
 	"github.com/SterlinkIng89/estral-mayhem-sync/internal/uploader"
 )
 
+var version = "dev"
+
 const (
 	logFileName      = "agent.log"
 	queueFileName    = "state.json"

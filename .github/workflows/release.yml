@@ -1,0 +1,47 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: release
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build binary
+        shell: pwsh
+        env:
+          CGO_ENABLED: "0"
+          GOOS: windows
+          GOARCH: amd64
+          TAG: ${{ github.ref_name }}
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          go build -trimpath -ldflags "-H=windowsgui -s -w -X main.version=$env:TAG" -o dist/mayhem-sync.exe ./cmd/mayhem-sync
+
+      - name: Generate SHA256 checksums
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash -Path dist/mayhem-sync.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -Path dist/checksums.txt -Encoding ascii -Value "$hash  mayhem-sync.exe"
+
+      - name: Create GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create $env:TAG dist/mayhem-sync.exe dist/checksums.txt --title $env:TAG --generate-notes
