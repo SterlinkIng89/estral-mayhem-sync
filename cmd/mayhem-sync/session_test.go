@@ -93,7 +93,7 @@ func TestRunLinkedSession(t *testing.T) {
 			},
 			setStatus: func(tray.State, string) {},
 			logf:      func(string, ...any) {},
-			runSync:   func() { synced = true },
+			runSync:   func(lcu.Identity) { synced = true },
 		})
 
 		if unauthorized {
@@ -114,7 +114,7 @@ func TestRunLinkedSession(t *testing.T) {
 			link:      func(context.Context, lcu.Identity) (link.Status, error) { return link.AlreadyLinked, nil },
 			setStatus: func(tray.State, string) {},
 			logf:      func(string, ...any) {},
-			runSync:   func() { synced = true },
+			runSync:   func(lcu.Identity) { synced = true },
 		})
 
 		if unauthorized {
@@ -138,7 +138,7 @@ func TestRunLinkedSession(t *testing.T) {
 				gotText = text
 			},
 			logf:          func(string, ...any) { logged = true },
-			runSync:       func() { synced = true },
+			runSync:       func(lcu.Identity) { synced = true },
 			waitReconnect: func() { waited = true },
 		})
 
@@ -166,7 +166,7 @@ func TestRunLinkedSession(t *testing.T) {
 			link:      func(context.Context, lcu.Identity) (link.Status, error) { return link.Unauthorized, nil },
 			setStatus: func(tray.State, string) {},
 			logf:      func(string, ...any) {},
-			runSync:   func() { synced = true },
+			runSync:   func(lcu.Identity) { synced = true },
 		})
 
 		if !unauthorized {
@@ -190,7 +190,7 @@ func TestRunLinkedSession(t *testing.T) {
 				gotText = text
 			},
 			logf:          func(string, ...any) { logged = true },
-			runSync:       func() { synced = true },
+			runSync:       func(lcu.Identity) { synced = true },
 			waitReconnect: func() { waited = true },
 		})
 
@@ -227,7 +227,7 @@ func TestRunLinkedSession(t *testing.T) {
 				gotText = text
 			},
 			logf:    func(string, ...any) { logged = true },
-			runSync: func() { synced = true },
+			runSync: func(lcu.Identity) { synced = true },
 		})
 
 		if unauthorized {
@@ -256,7 +256,7 @@ func TestRunLinkedSession(t *testing.T) {
 			},
 			setStatus: func(tray.State, string) { statusSet = true },
 			logf:      func(string, ...any) {},
-			runSync:   func() { synced = true },
+			runSync:   func(lcu.Identity) { synced = true },
 		})
 
 		if unauthorized || synced || statusSet {

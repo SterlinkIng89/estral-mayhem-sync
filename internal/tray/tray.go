@@ -29,9 +29,11 @@ const (
 // Actions defines callbacks invoked by system tray menu items.
 type Actions struct {
 	OnPair            func()
+	OnSyncNow         func()
 	OnToggleAutoStart func()
 	OnOpenLogs        func()
 	OnQuit            func()
+	InitialAutoStart  bool
 }
 
 func iconForState(s State) []byte {
@@ -76,8 +78,9 @@ func RunWithLastSync(a Actions, ready func(setStatus func(State, string), setLas
 
 		systray.AddSeparator()
 
+		mSyncNow := systray.AddMenuItem("Sync now", "Check for new ARAM Mayhem matches")
 		mPair := systray.AddMenuItem("Pair account", "Link this agent to your account")
-		mAutoStart := systray.AddMenuItemCheckbox("Start with Windows", "Launch automatically at sign-in", false)
+		mAutoStart := systray.AddMenuItemCheckbox("Start with Windows", "Launch automatically at sign-in", a.InitialAutoStart)
 		mOpenLogs := systray.AddMenuItem("Open logs", "Open agent log directory")
 
 		systray.AddSeparator()
@@ -103,6 +106,10 @@ func RunWithLastSync(a Actions, ready func(setStatus func(State, string), setLas
 				select {
 				case <-done:
 					return
+				case <-mSyncNow.ClickedCh:
+					if a.OnSyncNow != nil {
+						a.OnSyncNow()
+					}
 				case <-mPair.ClickedCh:
 					if a.OnPair != nil {
 						a.OnPair()

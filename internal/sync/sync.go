@@ -60,8 +60,10 @@ type Deps struct {
 	Queue          Queue
 	Uploader       Uploader
 	Events         <-chan lcu.PhaseEvent
+	SyncNow        <-chan struct{}
 	Platform       string
 	ReconcileEvery time.Duration
+	OnSynced       func(time.Time)
 	Logf           func(string, ...any)
 }
 
@@ -88,7 +90,34 @@ func Run(ctx context.Context, d Deps) error {
 		return err
 	}
 
-	if err := drainQueue(ctx, d); err != nil {
+	var rateLimitUntil time.Time
+	recordDelay := func(delay time.Duration) {
+		if delay > 0 {
+			rateLimitUntil = time.Now().Add(delay)
+		}
+	}
+	drain := func() error {
+		if !rateLimitUntil.IsZero() && time.Now().Before(rateLimitUntil) {
+			return nil
+		}
+		delay, err := drainQueue(ctx, d)
+		recordDelay(delay)
+		return err
+	}
+	syncRange := func(begin, end int) error {
+		if err := enqueueRange(ctx, d, begin, end); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if d.Logf != nil {
+				d.Logf("sync: failed to list matches (%d..%d): %v", begin, end, err)
+			}
+			return nil
+		}
+		return drain()
+	}
+
+	if err := drain(); err != nil {
 		return err
 	}
 
@@ -104,6 +133,7 @@ func Run(ctx context.Context, d Deps) error {
 	defer reconcileTicker.Stop()
 
 	events := d.Events
+	syncNow := d.SyncNow
 	for {
 		select {
 		case <-ctx.Done():
@@ -116,29 +146,27 @@ func Run(ctx context.Context, d Deps) error {
 			if !lcu.IsGameEnd(ev.Phase) {
 				continue
 			}
-			if err := enqueueAndDrain(ctx, d, latestBegin, latestEnd); err != nil {
+			if err := syncRange(latestBegin, latestEnd); err != nil {
+				return err
+			}
+		case _, ok := <-syncNow:
+			if !ok {
+				syncNow = nil
+				continue
+			}
+			if err := syncRange(0, reconcileEnd); err != nil {
 				return err
 			}
 		case <-reconcileTicker.C:
-			if err := enqueueAndDrain(ctx, d, 0, reconcileEnd); err != nil {
+			if err := syncRange(0, reconcileEnd); err != nil {
 				return err
 			}
 		case <-ticker.C:
-			if err := drainQueue(ctx, d); err != nil {
+			if err := drain(); err != nil {
 				return err
 			}
 		}
 	}
-}
-
-func enqueueAndDrain(ctx context.Context, d Deps, begin, end int) error {
-	if err := enqueueRange(ctx, d, begin, end); err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return nil
-	}
-	return drainQueue(ctx, d)
 }
 
 func enqueueRange(ctx context.Context, d Deps, begin, end int) error {
@@ -159,24 +187,27 @@ func enqueueRange(ctx context.Context, d Deps, begin, end int) error {
 	return nil
 }
 
-func drainQueue(ctx context.Context, d Deps) error {
+func drainQueue(ctx context.Context, d Deps) (time.Duration, error) {
 	for {
 		if err := ctx.Err(); err != nil {
-			return err
+			return 0, err
 		}
 
 		item, ok := d.Queue.Next()
 		if !ok {
-			return nil
+			return 0, nil
 		}
 
 		raw, err := d.Client.Game(ctx, item.GameID)
 		if err != nil {
 			if ctx.Err() != nil {
-				return ctx.Err()
+				return 0, ctx.Err()
+			}
+			if d.Logf != nil {
+				d.Logf("sync: failed to fetch game %d: %v", item.GameID, err)
 			}
 			_ = d.Queue.MarkFailed(item.GameID)
-			return nil
+			return 0, nil
 		}
 
 		if !uploader.IsMayhem(raw) {
@@ -190,15 +221,24 @@ func drainQueue(ctx context.Context, d Deps) error {
 			d.Logf("sync: upload failed for game %d: %v", item.GameID, err)
 		}
 		switch res {
-		case uploader.Created, uploader.Duplicate, uploader.Rejected:
+		case uploader.Created, uploader.Duplicate:
+			_ = d.Queue.MarkSent(item.GameID)
+			if d.OnSynced != nil {
+				d.OnSynced(time.Now())
+			}
+		case uploader.Rejected:
 			_ = d.Queue.MarkSent(item.GameID)
 		case uploader.Unauthorized:
-			return ErrUnauthorized
+			return 0, ErrUnauthorized
 		case uploader.NotLinked:
-			return ErrNotLinked
+			return 0, ErrNotLinked
 		default:
 			_ = d.Queue.MarkFailed(item.GameID)
-			return nil
+			var rlErr *uploader.RateLimitError
+			if errors.As(err, &rlErr) && rlErr.RetryAfter > 0 {
+				return rlErr.RetryAfter, nil
+			}
+			return 0, nil
 		}
 	}
 }

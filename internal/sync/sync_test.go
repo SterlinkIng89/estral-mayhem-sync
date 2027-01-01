@@ -724,7 +724,7 @@ func TestDrainQueueLogsSendErrors(t *testing.T) {
 		logs = append(logs, fmt.Sprintf(format, args...))
 	}
 
-	err := drainQueue(context.Background(), Deps{
+	_, err := drainQueue(context.Background(), Deps{
 		Client:   client,
 		Queue:    q,
 		Uploader: up,
@@ -742,5 +742,68 @@ func TestDrainQueueLogsSendErrors(t *testing.T) {
 	}
 	if !strings.Contains(logs[0], "1772974944") || !strings.Contains(logs[0], "429") {
 		t.Fatalf("log = %q, expected game ID and 429 error", logs[0])
+	}
+}
+
+func TestRunSyncNowTriggersUploadAndCallsOnSynced(t *testing.T) {
+	gameFixture := loadFixtureGame(t)
+	const gameID int64 = 1772974944
+
+	client := &fakeClient{
+		summoner: lcu.Summoner{PUUID: "puuid-1"},
+		matches:  []lcu.MatchSummary{},
+		games: map[int64]json.RawMessage{
+			gameID: gameFixture,
+		},
+	}
+	q := newFakeQueue()
+	syncNow := make(chan struct{}, 1)
+	var syncedAt time.Time
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	up := newFakeUploader(uploader.Created)
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- Run(ctx, Deps{
+			Client:   client,
+			Queue:    q,
+			Uploader: up,
+			Events:   make(chan lcu.PhaseEvent),
+			SyncNow:  syncNow,
+			Platform: "REGION",
+			OnSynced: func(ts time.Time) {
+				syncedAt = ts
+				cancel()
+			},
+		})
+	}()
+
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for client.callCount() < 1 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+
+	client.setMatches([]lcu.MatchSummary{
+		{GameID: gameID, QueueID: 2400, PlatformID: "REGION"},
+	})
+	syncNow <- struct{}{}
+
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Run() error = %v, want context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		cancel()
+		t.Fatal("Run() did not trigger sync on SyncNow")
+	}
+
+	if syncedAt.IsZero() {
+		t.Fatal("expected OnSynced callback to be called with timestamp")
+	}
+	if got := up.sentIDs(); len(got) != 1 || got[0] != gameID {
+		t.Fatalf("sent IDs = %v, want [%d]", got, gameID)
 	}
 }

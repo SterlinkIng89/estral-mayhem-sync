@@ -62,7 +62,7 @@ type sessionDeps struct {
 	link          func(context.Context, lcu.Identity) (link.Status, error)
 	setStatus     func(tray.State, string)
 	logf          func(string, ...any)
-	runSync       func()
+	runSync       func(lcu.Identity)
 	waitReconnect func()
 }
 
@@ -85,7 +85,7 @@ func runLinkedSession(ctx context.Context, deps sessionDeps) (unauthorized bool)
 	outcome := evaluateLinkOutcome(status, err)
 	switch outcome.action {
 	case linkActionSync:
-		deps.runSync()
+		deps.runSync(id)
 		return false
 	case linkActionConflict:
 		deps.logf("%s", outcome.logMsg)

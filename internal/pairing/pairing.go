@@ -68,6 +68,9 @@ func Pair(ctx context.Context, apiBase string, open func(url string) error) (str
 		case <-ticker.C:
 			token, done, err := pollStatus(ctx, client, statusURL)
 			if err != nil {
+				if isRetryablePollError(err) && ctx.Err() == nil {
+					continue
+				}
 				return "", err
 			}
 			if done {
@@ -115,6 +118,18 @@ func startPairing(ctx context.Context, client *http.Client, endpoint string) (st
 	return start, nil
 }
 
+type retryablePollError struct {
+	err error
+}
+
+func (e retryablePollError) Error() string { return e.err.Error() }
+func (e retryablePollError) Unwrap() error { return e.err }
+
+func isRetryablePollError(err error) bool {
+	var target retryablePollError
+	return errors.As(err, &target)
+}
+
 func pollStatus(ctx context.Context, client *http.Client, endpoint string) (string, bool, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
@@ -124,12 +139,19 @@ func pollStatus(ctx context.Context, client *http.Client, endpoint string) (stri
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", false, fmt.Errorf("pairing: status request failed: %w", err)
+		pollErr := fmt.Errorf("pairing: status request failed: %w", err)
+		if ctx.Err() == nil {
+			return "", false, retryablePollError{err: pollErr}
+		}
+		return "", false, pollErr
 	}
 	defer drainAndClose(resp.Body)
 
 	if resp.StatusCode == http.StatusGone {
 		return "", false, ErrExpired
+	}
+	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= http.StatusInternalServerError {
+		return "", false, retryablePollError{err: fmt.Errorf("pairing: status returned HTTP %d", resp.StatusCode)}
 	}
 	if resp.StatusCode != http.StatusOK {
 		return "", false, fmt.Errorf("pairing: status returned HTTP %d", resp.StatusCode)
