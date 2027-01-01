@@ -3,6 +3,7 @@ package lcu
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -44,7 +45,7 @@ func TestClientCurrentSummoner(t *testing.T) {
 		gotUser, gotPass, gotAuthOK = r.BasicAuth()
 		gotPath = r.URL.Path
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"puuid":"puuid-123","gameName":"PlayerOne","summonerId":999}`))
+		_, _ = w.Write([]byte(`{"puuid":"puuid-123","gameName":"PlayerOne","tagLine":"TAG1","summonerId":999}`))
 	}))
 	defer srv.Close()
 
@@ -60,9 +61,132 @@ func TestClientCurrentSummoner(t *testing.T) {
 	if gotPath != "/lol-summoner/v1/current-summoner" {
 		t.Fatalf("path = %q, want %q", gotPath, "/lol-summoner/v1/current-summoner")
 	}
-	want := Summoner{PUUID: "puuid-123", GameName: "PlayerOne"}
+	want := Summoner{PUUID: "puuid-123", GameName: "PlayerOne", TagLine: "TAG1"}
 	if got != want {
 		t.Fatalf("CurrentSummoner() = %+v, want %+v", got, want)
+	}
+}
+
+func TestClientPlatformID(t *testing.T) {
+	const password = "test-lcu-password"
+
+	var gotUser, gotPass string
+	var gotAuthOK bool
+	var gotPath string
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotUser, gotPass, gotAuthOK = r.BasicAuth()
+		gotPath = r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"locale":"en_US","region":"LA1","webLanguage":"en","webRegion":"lan"}`))
+	}))
+	defer srv.Close()
+
+	client := NewClient(lockfileFromServer(t, srv, password))
+	got, err := client.PlatformID(context.Background())
+	if err != nil {
+		t.Fatalf("PlatformID() unexpected error: %v", err)
+	}
+
+	if !gotAuthOK || gotUser != "riot" || gotPass != password {
+		t.Fatalf("BasicAuth = (%q, %q, %v), want (%q, %q, true)", gotUser, gotPass, gotAuthOK, "riot", password)
+	}
+	if gotPath != "/riotclient/region-locale" {
+		t.Fatalf("path = %q, want %q", gotPath, "/riotclient/region-locale")
+	}
+	if got != "LA1" {
+		t.Fatalf("PlatformID() = %q, want %q", got, "LA1")
+	}
+}
+
+func TestClientPlatformIDEmptyReturnsTypedError(t *testing.T) {
+	const password = "super-secret-password"
+
+	cases := []struct {
+		name string
+		body string
+	}{
+		{name: "empty string", body: `{"region":""}`},
+		{name: "whitespace only", body: `{"region":"   "}`},
+		{name: "missing field", body: `{"locale":"en_US"}`},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			client := NewClient(lockfileFromServer(t, srv, password))
+			got, err := client.PlatformID(context.Background())
+			if !errors.Is(err, ErrEmptyPlatformID) {
+				t.Fatalf("PlatformID() err = %v, want ErrEmptyPlatformID", err)
+			}
+			if got != "" {
+				t.Fatalf("PlatformID() = %q, want empty string", got)
+			}
+			if strings.Contains(err.Error(), password) {
+				t.Fatalf("error %q leaked password", err.Error())
+			}
+		})
+	}
+}
+
+func TestClientIdentity(t *testing.T) {
+	const password = "super-secret-password"
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, pass, ok := r.BasicAuth()
+		if !ok || user != "riot" || pass != password {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/lol-summoner/v1/current-summoner":
+			_, _ = w.Write([]byte(`{"puuid":"puuid-123","gameName":"PlayerOne","tagLine":"TAG1"}`))
+		case "/riotclient/region-locale":
+			_, _ = w.Write([]byte(`{"region":"LA1","locale":"es_MX"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	client := NewClient(lockfileFromServer(t, srv, password))
+	got, err := client.Identity(context.Background())
+	if err != nil {
+		t.Fatalf("Identity() unexpected error: %v", err)
+	}
+
+	want := Identity{
+		PUUID:      "puuid-123",
+		GameName:   "PlayerOne",
+		TagLine:    "TAG1",
+		PlatformID: "LA1",
+	}
+	if got != want {
+		t.Fatalf("Identity() = %+v, want %+v", got, want)
+	}
+}
+
+func TestClientPlatformIDNonOKDoesNotLeakPassword(t *testing.T) {
+	const password = "super-secret-password"
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+
+	client := NewClient(lockfileFromServer(t, srv, password))
+	_, err := client.PlatformID(context.Background())
+	if err == nil {
+		t.Fatal("PlatformID() expected error on HTTP 401, got nil")
+	}
+	if strings.Contains(err.Error(), password) {
+		t.Fatalf("error %q leaked password", err.Error())
 	}
 }
 
