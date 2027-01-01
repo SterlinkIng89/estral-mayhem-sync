@@ -246,7 +246,9 @@ func (a *agent) runPairingFlow(ctx context.Context) bool {
 	a.updateStatus(tray.StateUnpaired, "Pairing in browser...")
 	a.logger.Printf("starting pairing flow")
 
-	token, err := pairing.Pair(ctx, cfg.APIBase, pairing.OpenBrowser)
+	token, err := pairing.PairWithCode(ctx, cfg.APIBase, pairing.OpenBrowser, func(code string) {
+		a.updateStatus(tray.StateUnpaired, "Pairing code: "+code)
+	})
 	if err != nil {
 		if ctx.Err() != nil {
 			return false
@@ -306,7 +308,6 @@ func (a *agent) runLoop(ctx context.Context) {
 		cfg := a.getConfigSnapshot()
 		if cfg.Token == "" {
 			if waitForUserPair {
-				a.updateStatus(tray.StateUnpaired, "Unpaired - Click Pair account")
 				if !a.waitForPairAction(ctx) {
 					return
 				}

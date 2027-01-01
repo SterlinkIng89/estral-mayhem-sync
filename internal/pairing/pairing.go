@@ -41,6 +41,12 @@ type statusResponse struct {
 // polls GET /api/mayhem/pair/status?code= every 2s until authorized or expired,
 // and returns the token.
 func Pair(ctx context.Context, apiBase string, open func(url string) error) (string, error) {
+	return PairWithCode(ctx, apiBase, open, nil)
+}
+
+// PairWithCode behaves like Pair and invokes onCode with the pairing code
+// before opening the authorization URL so callers can display it to the user.
+func PairWithCode(ctx context.Context, apiBase string, open func(url string) error, onCode func(code string)) (string, error) {
 	base := strings.TrimRight(apiBase, "/")
 	client := &http.Client{Timeout: requestTimeout}
 
@@ -50,6 +56,9 @@ func Pair(ctx context.Context, apiBase string, open func(url string) error) (str
 	}
 	if !isAllowedURL(start.AuthorizeURL) {
 		return "", errors.New("pairing: disallowed authorize URL")
+	}
+	if onCode != nil {
+		onCode(start.Code)
 	}
 	if open != nil {
 		if err := open(start.AuthorizeURL); err != nil {

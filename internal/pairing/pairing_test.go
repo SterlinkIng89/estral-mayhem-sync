@@ -62,13 +62,18 @@ func TestPairPendingThenAuthorized(t *testing.T) {
 	defer srv.Close()
 	srvURL = srv.URL
 
-	var openedURL string
-	token, err := Pair(context.Background(), srv.URL+"/", func(u string) error {
+	var openedURL, gotCode string
+	token, err := PairWithCode(context.Background(), srv.URL+"/", func(u string) error {
 		openedURL = u
 		return nil
+	}, func(code string) {
+		gotCode = code
 	})
 	if err != nil {
-		t.Fatalf("Pair() unexpected error: %v", err)
+		t.Fatalf("PairWithCode() unexpected error: %v", err)
+	}
+	if gotCode != pairCode {
+		t.Fatalf("onCode = %q, want %q", gotCode, pairCode)
 	}
 	if token != wantToken {
 		t.Fatalf("Pair() token = %q, want %q", token, wantToken)
