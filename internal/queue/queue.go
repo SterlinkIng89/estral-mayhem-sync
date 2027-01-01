@@ -133,6 +133,20 @@ func (q *Queue) Next() (Item, bool) {
 	return best, found
 }
 
+// PendingCount returns the number of pending items currently in memory.
+func (q *Queue) PendingCount() int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return len(q.pending)
+}
+
+// SentCount returns the number of sent match IDs currently in memory.
+func (q *Queue) SentCount() int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return len(q.sent)
+}
+
 // MarkSent removes gameID from pending, records it as sent, and persists state.
 func (q *Queue) MarkSent(gameID int64) error {
 	q.mu.Lock()

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -234,4 +235,70 @@ func TestBackoffDoublesAndCapsWithJitterBounds(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestCountsAcrossLifecycleAndReload(t *testing.T) {
+	clock := newFakeClock(time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC))
+	path := filepath.Join(t.TempDir(), "state.json")
+
+	q, err := queue.Open(path, clock.Now)
+	if err != nil {
+		t.Fatalf("Open() unexpected error: %v", err)
+	}
+
+	assertCounts := func(q *queue.Queue, wantPending, wantSent int, step string) {
+		t.Helper()
+		if got := q.PendingCount(); got != wantPending {
+			t.Fatalf("%s: PendingCount() = %d, want %d", step, got, wantPending)
+		}
+		if got := q.SentCount(); got != wantSent {
+			t.Fatalf("%s: SentCount() = %d, want %d", step, got, wantSent)
+		}
+	}
+
+	assertCounts(q, 0, 0, "empty")
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("counts should not write %q to disk, stat err = %v", path, err)
+	}
+
+	q.Enqueue(1, "LA1")
+	q.Enqueue(1, "LA1")
+	q.Enqueue(2, "EUW1")
+	assertCounts(q, 2, 0, "after enqueue")
+
+	if err := q.MarkFailed(1); err != nil {
+		t.Fatalf("MarkFailed(1) unexpected error: %v", err)
+	}
+	assertCounts(q, 2, 0, "after mark failed")
+
+	if err := q.MarkSent(1); err != nil {
+		t.Fatalf("MarkSent(1) unexpected error: %v", err)
+	}
+	assertCounts(q, 1, 1, "after mark sent")
+
+	if err := q.Close(); err != nil {
+		t.Fatalf("Close() unexpected error: %v", err)
+	}
+
+	q2, err := queue.Open(path, clock.Now)
+	if err != nil {
+		t.Fatalf("reopen Open() unexpected error: %v", err)
+	}
+	defer func() { _ = q2.Close() }()
+
+	assertCounts(q2, 1, 1, "after reload")
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(id int64) {
+			defer wg.Done()
+			q2.Enqueue(id, "NA1")
+			_ = q2.PendingCount()
+			_ = q2.SentCount()
+		}(int64(10 + i))
+	}
+	wg.Wait()
+
+	assertCounts(q2, 9, 1, "after concurrent enqueue")
 }
