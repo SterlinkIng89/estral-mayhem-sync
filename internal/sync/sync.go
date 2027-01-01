@@ -12,12 +12,14 @@ import (
 )
 
 const (
-	mayhemQueueID = 2400
-	backfillBegin = 0
-	backfillEnd   = 50
-	latestBegin   = 0
-	latestEnd     = 1
-	drainInterval = 1 * time.Second
+	mayhemQueueID     = 2400
+	backfillBegin     = 0
+	backfillEnd       = 50
+	latestBegin       = 0
+	latestEnd         = 1
+	reconcileEnd      = 20
+	drainInterval     = 1 * time.Second
+	reconcileInterval = 5 * time.Minute
 )
 
 // ErrUnauthorized is returned by Run when the uploader receives HTTP 401 so the caller can re-pair.
@@ -51,11 +53,12 @@ var (
 
 // Deps holds dependencies for Backfill and Run.
 type Deps struct {
-	Client   Client
-	Queue    Queue
-	Uploader Uploader
-	Events   <-chan lcu.PhaseEvent
-	Platform string
+	Client         Client
+	Queue          Queue
+	Uploader       Uploader
+	Events         <-chan lcu.PhaseEvent
+	Platform       string
+	ReconcileEvery time.Duration
 }
 
 // Backfill lists recent matches from the LCU and enqueues queueId 2400 matches.
@@ -85,8 +88,16 @@ func Run(ctx context.Context, d Deps) error {
 		return err
 	}
 
+	reconcileEvery := d.ReconcileEvery
+	if reconcileEvery <= 0 {
+		reconcileEvery = reconcileInterval
+	}
+
 	ticker := time.NewTicker(drainInterval)
 	defer ticker.Stop()
+
+	reconcileTicker := time.NewTicker(reconcileEvery)
+	defer reconcileTicker.Stop()
 
 	events := d.Events
 	for {
@@ -101,13 +112,11 @@ func Run(ctx context.Context, d Deps) error {
 			if !lcu.IsGameEnd(ev.Phase) {
 				continue
 			}
-			if err := enqueueRange(ctx, d, latestBegin, latestEnd); err != nil {
-				if ctx.Err() != nil {
-					return ctx.Err()
-				}
-				continue
+			if err := enqueueAndDrain(ctx, d, latestBegin, latestEnd); err != nil {
+				return err
 			}
-			if err := drainQueue(ctx, d); err != nil {
+		case <-reconcileTicker.C:
+			if err := enqueueAndDrain(ctx, d, 0, reconcileEnd); err != nil {
 				return err
 			}
 		case <-ticker.C:
@@ -116,6 +125,16 @@ func Run(ctx context.Context, d Deps) error {
 			}
 		}
 	}
+}
+
+func enqueueAndDrain(ctx context.Context, d Deps, begin, end int) error {
+	if err := enqueueRange(ctx, d, begin, end); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return nil
+	}
+	return drainQueue(ctx, d)
 }
 
 func enqueueRange(ctx context.Context, d Deps, begin, end int) error {
