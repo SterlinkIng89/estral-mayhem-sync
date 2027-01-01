@@ -1,0 +1,539 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Estral Mayhem Sync</title>
+<style>
+  :root {
+    --canvas: #101012;
+    --card: #18181B;
+    --tile: #202024;
+    --pill: #27272B;
+    --border: #303035;
+    --text: #F4F4F5;
+    --muted: #A1A1AA;
+    --cta: #FA4726;
+    --cta-hover: #D93D23;
+    --cta-ink: #101012;
+    --connected: #32D583;
+    --unpaired: #F5B83D;
+    --error: #E84057;
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  html, body {
+    width: 100%;
+    height: 100%;
+    background: var(--canvas);
+    color: var(--text);
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    font-size: 13px;
+    line-height: 1.4;
+    user-select: none;
+    overflow: hidden;
+  }
+
+  .app {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    padding: 14px;
+    gap: 10px;
+  }
+
+  .header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .title-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .title {
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--text);
+    white-space: nowrap;
+  }
+
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--pill);
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 600;
+    border: 1px solid var(--border);
+    white-space: nowrap;
+  }
+
+  .state-pill {
+    border-color: transparent;
+    color: var(--canvas);
+  }
+
+  .state-connected {
+    background: var(--connected);
+    color: var(--canvas);
+  }
+
+  .state-syncing {
+    background: var(--cta);
+    color: var(--cta-ink);
+  }
+
+  .state-unpaired {
+    background: var(--unpaired);
+    color: var(--canvas);
+  }
+
+  .state-error {
+    background: var(--error);
+    color: var(--text);
+  }
+
+  .state-idle {
+    background: var(--pill);
+    color: var(--text);
+    border-color: var(--border);
+  }
+
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 12px;
+  }
+
+  .account-title {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .account-sub {
+    margin-top: 4px;
+    color: var(--muted);
+    font-size: 12px;
+  }
+
+  .summary-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+  }
+
+  .tile {
+    background: var(--tile);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 8px 10px;
+  }
+
+  .tile-label {
+    font-size: 11px;
+    color: var(--muted);
+  }
+
+  .tile-value {
+    margin-top: 2px;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .section-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--muted);
+    margin-bottom: 8px;
+  }
+
+  .activity-card {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .event-list {
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    overflow-y: auto;
+    flex: 1;
+  }
+
+  .event-item {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 6px 8px;
+    border-radius: 6px;
+    background: var(--tile);
+    border: 1px solid var(--border);
+  }
+
+  .event-main {
+    min-width: 0;
+  }
+
+  .event-title {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text);
+  }
+
+  .event-detail {
+    font-size: 11px;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .event-time {
+    font-size: 11px;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+
+  .empty-state {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    color: var(--muted);
+    font-size: 12px;
+    padding: 16px;
+    border-radius: 6px;
+    background: var(--tile);
+    border: 1px solid var(--border);
+  }
+
+  .actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+
+  button {
+    font: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    border-radius: 6px;
+    padding: 8px 10px;
+    cursor: pointer;
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--text);
+  }
+
+  button:hover {
+    background: var(--tile);
+  }
+
+  .btn-primary {
+    background: var(--cta);
+    border-color: var(--cta);
+    color: var(--cta-ink);
+  }
+
+  .btn-primary:hover {
+    background: var(--cta-hover);
+    border-color: var(--cta-hover);
+  }
+
+  .settings {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .toggle-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    color: var(--text);
+    cursor: pointer;
+  }
+
+  .toggle-row input {
+    appearance: none;
+    width: 32px;
+    height: 18px;
+    border-radius: 999px;
+    background: var(--pill);
+    border: 1px solid var(--border);
+    position: relative;
+    cursor: pointer;
+  }
+
+  .toggle-row input::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 12px;
+    height: 12px;
+    border-radius: 999px;
+    background: var(--muted);
+  }
+
+  .toggle-row input:checked {
+    background: var(--cta);
+    border-color: var(--cta);
+  }
+
+  .toggle-row input:checked::after {
+    left: 16px;
+    background: var(--cta-ink);
+  }
+
+  .footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-top: 4px;
+    border-top: 1px solid var(--border);
+  }
+
+  .link-btn {
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 500;
+    padding: 2px 4px;
+  }
+
+  .link-btn:hover {
+    background: transparent;
+    color: var(--text);
+  }
+
+  .link-btn.quit:hover {
+    color: var(--error);
+  }
+</style>
+</head>
+<body>
+  <div class="app">
+    <header class="header">
+      <div class="title-group">
+        <span class="title">Estral Mayhem Sync</span>
+        <span class="pill" id="versionPill">v0.0.0</span>
+      </div>
+      <span class="pill state-pill state-idle" id="statePill">Idle</span>
+    </header>
+
+    <section class="card">
+      <div class="account-title">
+        <span id="accountHeading">Not paired</span>
+        <span class="pill" id="platformPill" hidden></span>
+      </div>
+      <div class="account-sub" id="statusMessage">Pair this app with your Estral Insight account to sync ARAM Mayhem matches.</div>
+    </section>
+
+    <section class="summary-grid">
+      <div class="tile">
+        <div class="tile-label">Last match</div>
+        <div class="tile-value" id="lastMatchValue">none yet</div>
+      </div>
+      <div class="tile">
+        <div class="tile-label">Synced</div>
+        <div class="tile-value" id="syncedValue">0</div>
+      </div>
+      <div class="tile">
+        <div class="tile-label">Pending</div>
+        <div class="tile-value" id="pendingValue">0</div>
+      </div>
+    </section>
+
+    <section class="card activity-card">
+      <div class="section-title">Recent activity</div>
+      <ul class="event-list" id="eventList" hidden></ul>
+      <div class="empty-state" id="emptyState">No recent activity yet. Play an ARAM Mayhem match to see sync updates here.</div>
+    </section>
+
+    <section class="actions">
+      <button type="button" class="btn-primary" id="primaryActionBtn">Pair account</button>
+      <button type="button" id="openInsightBtn">Open Estral Insight</button>
+    </section>
+
+    <section class="card settings">
+      <label class="toggle-row">
+        <span>Start with Windows</span>
+        <input type="checkbox" id="autoStartToggle">
+      </label>
+      <label class="toggle-row">
+        <span>Desktop notifications</span>
+        <input type="checkbox" id="notificationsToggle">
+      </label>
+    </section>
+
+    <footer class="footer">
+      <button type="button" class="link-btn" id="openLogsBtn">Open logs</button>
+      <button type="button" class="link-btn quit" id="quitBtn">Quit</button>
+    </footer>
+  </div>
+
+<script>
+  const stateLabels = {
+    idle: "Idle",
+    connected: "Connected",
+    syncing: "Syncing",
+    unpaired: "Unpaired",
+    error: "Error"
+  };
+
+  let isPaired = false;
+
+  function formatEventTime(iso) {
+    if (!iso) return "";
+    const ts = new Date(iso);
+    if (Number.isNaN(ts.getTime())) return "";
+    const diffSec = Math.max(0, Math.floor((Date.now() - ts.getTime()) / 1000));
+    if (diffSec < 60) return "just now";
+    const diffMin = Math.floor(diffSec / 60);
+    if (diffMin < 60) return diffMin + "m ago";
+    const diffHr = Math.floor(diffMin / 60);
+    if (diffHr < 24) return diffHr + "h ago";
+    return Math.floor(diffHr / 24) + "d ago";
+  }
+
+  function renderEvents(events) {
+    const list = document.getElementById("eventList");
+    const empty = document.getElementById("emptyState");
+    list.textContent = "";
+
+    const items = Array.isArray(events) ? events.slice(0, 5) : [];
+    if (items.length === 0) {
+      list.hidden = true;
+      empty.hidden = false;
+      return;
+    }
+
+    items.forEach((ev) => {
+      const li = document.createElement("li");
+      li.className = "event-item";
+
+      const main = document.createElement("div");
+      main.className = "event-main";
+
+      const title = document.createElement("div");
+      title.className = "event-title";
+      title.textContent = ev.title || "";
+      main.appendChild(title);
+
+      if (ev.detail) {
+        const detail = document.createElement("div");
+        detail.className = "event-detail";
+        detail.textContent = ev.detail;
+        main.appendChild(detail);
+      }
+
+      const time = document.createElement("div");
+      time.className = "event-time";
+      time.textContent = formatEventTime(ev.timestamp);
+
+      li.appendChild(main);
+      li.appendChild(time);
+      list.appendChild(li);
+    });
+
+    empty.hidden = true;
+    list.hidden = false;
+  }
+
+  window.updateState = function(state) {
+    if (!state) return;
+
+    const stateKey = stateLabels[state.state] ? state.state : "idle";
+    const statePill = document.getElementById("statePill");
+    statePill.textContent = stateLabels[stateKey];
+    statePill.className = "pill state-pill state-" + stateKey;
+
+    const versionPill = document.getElementById("versionPill");
+    if (state.version) {
+      versionPill.textContent = state.version.startsWith("v") ? state.version : "v" + state.version;
+      versionPill.hidden = false;
+    } else {
+      versionPill.hidden = true;
+    }
+
+    isPaired = Boolean(state.paired);
+    const heading = document.getElementById("accountHeading");
+    const platform = document.getElementById("platformPill");
+    const statusMessage = document.getElementById("statusMessage");
+    const primaryBtn = document.getElementById("primaryActionBtn");
+
+    if (isPaired) {
+      heading.textContent = state.riotId || "Paired account";
+      if (state.platform) {
+        platform.textContent = state.platform;
+        platform.hidden = false;
+      } else {
+        platform.hidden = true;
+      }
+      statusMessage.textContent = state.statusMessage || "Ready to sync ARAM Mayhem matches.";
+      primaryBtn.textContent = "Sync now";
+    } else {
+      heading.textContent = "Not paired";
+      platform.hidden = true;
+      statusMessage.textContent = state.statusMessage || "Pair this app with your Estral Insight account to sync ARAM Mayhem matches.";
+      primaryBtn.textContent = "Pair account";
+    }
+
+    document.getElementById("lastMatchValue").textContent = state.lastMatch || "none yet";
+    document.getElementById("syncedValue").textContent = String(state.sessionSynced || 0);
+    document.getElementById("pendingValue").textContent = String(state.pending || 0);
+    document.getElementById("autoStartToggle").checked = Boolean(state.autoStart);
+    document.getElementById("notificationsToggle").checked = Boolean(state.notifications);
+
+    renderEvents(state.events);
+  };
+
+  function callHost(name) {
+    if (typeof window[name] === "function") {
+      window[name]();
+    }
+  }
+
+  document.getElementById("primaryActionBtn").addEventListener("click", () => {
+    callHost(isPaired ? "syncNow" : "pairAccount");
+  });
+  document.getElementById("openInsightBtn").addEventListener("click", () => callHost("openInsight"));
+  document.getElementById("autoStartToggle").addEventListener("change", () => callHost("toggleAutoStart"));
+  document.getElementById("notificationsToggle").addEventListener("change", () => callHost("toggleNotifications"));
+  document.getElementById("openLogsBtn").addEventListener("click", () => callHost("openLogs"));
+  document.getElementById("quitBtn").addEventListener("click", () => callHost("quitApp"));
+
+  callHost("requestState");
+</script>
+</body>
+</html>
