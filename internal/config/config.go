@@ -4,14 +4,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
-const (
-	// DefaultAPIBase is the default Estral Insight API base URL.
-	DefaultAPIBase = "https://insight.estral.example"
+// DefaultAPIBase is the default Estral Insight API base URL.
+// It can be overridden at build time with -ldflags "-X github.com/SterlinkIng89/estral-mayhem-sync/internal/config.DefaultAPIBase=<url>".
+var DefaultAPIBase = "https://endpoints.estralinsight.com"
 
+const (
 	dirName  = "EstralMayhemSync"
 	fileName = "config.json"
 )
@@ -69,7 +73,33 @@ func Load() (Config, error) {
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return Config{}, fmt.Errorf("config: parse %q: %w", cfgPath, err)
 	}
+	if err := validateAPIBase(cfg.APIBase); err != nil {
+		return Config{}, fmt.Errorf("config: invalid apiBase in %q: %w", cfgPath, err)
+	}
 	return cfg, nil
+}
+
+func validateAPIBase(rawURL string) error {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return fmt.Errorf("parse URL %q: %w", rawURL, err)
+	}
+	host := u.Hostname()
+	if host == "" {
+		return fmt.Errorf("URL %q is missing host", rawURL)
+	}
+	if strings.EqualFold(u.Scheme, "https") {
+		return nil
+	}
+	if strings.EqualFold(u.Scheme, "http") {
+		if strings.EqualFold(host, "localhost") {
+			return nil
+		}
+		if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+			return nil
+		}
+	}
+	return fmt.Errorf("URL %q must use https or a loopback http host", rawURL)
 }
 
 // Save atomically writes c to config.json using a temporary file and rename with mode 0600.

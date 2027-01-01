@@ -158,3 +158,73 @@ func TestLoadReturnsErrorOnMalformedJSON(t *testing.T) {
 		t.Fatal("Load() expected error on malformed JSON, got nil")
 	}
 }
+
+func TestDefaultAPIBaseIsProductionEndpoint(t *testing.T) {
+	const want = "https://endpoints.estralinsight.com"
+	if config.DefaultAPIBase != want {
+		t.Fatalf("DefaultAPIBase = %q, want %q", config.DefaultAPIBase, want)
+	}
+}
+
+func writeConfigJSON(t *testing.T, cfg config.Config) {
+	t.Helper()
+	appData := t.TempDir()
+	t.Setenv("APPDATA", appData)
+
+	dir := filepath.Join(appData, "EstralMayhemSync")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatalf("MkdirAll() unexpected error: %v", err)
+	}
+	payload, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatalf("Marshal() unexpected error: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), payload, 0o600); err != nil {
+		t.Fatalf("WriteFile() unexpected error: %v", err)
+	}
+}
+
+func TestLoadAcceptsAllowedAPIBases(t *testing.T) {
+	cases := []string{
+		"https://endpoints.estralinsight.com",
+		"https://custom.example.com:8443",
+		"http://localhost:3001",
+		"http://127.0.0.1:3001",
+		"http://[::1]:3001",
+	}
+
+	for _, apiBase := range cases {
+		t.Run(apiBase, func(t *testing.T) {
+			writeConfigJSON(t, config.Config{APIBase: apiBase, Token: "t"})
+
+			got, err := config.Load()
+			if err != nil {
+				t.Fatalf("Load() unexpected error for %q: %v", apiBase, err)
+			}
+			if got.APIBase != apiBase {
+				t.Fatalf("Load().APIBase = %q, want %q", got.APIBase, apiBase)
+			}
+		})
+	}
+}
+
+func TestLoadRejectsDisallowedAndMalformedAPIBases(t *testing.T) {
+	cases := []string{
+		"http://example.com",
+		"http://example.com:3001",
+		"ftp://example.com",
+		"://bad-url",
+		"not-a-url",
+		"",
+	}
+
+	for _, apiBase := range cases {
+		t.Run(apiBase, func(t *testing.T) {
+			writeConfigJSON(t, config.Config{APIBase: apiBase})
+
+			if _, err := config.Load(); err == nil {
+				t.Fatalf("Load() expected error for %q, got nil", apiBase)
+			}
+		})
+	}
+}
