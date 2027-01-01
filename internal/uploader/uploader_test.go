@@ -3,11 +3,13 @@ package uploader
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestIsMayhem(t *testing.T) {
@@ -94,6 +96,8 @@ func TestSendStatusMappings(t *testing.T) {
 		{name: "201 Created", statusCode: http.StatusCreated, want: Created, wantErr: false},
 		{name: "200 Duplicate", statusCode: http.StatusOK, want: Duplicate, wantErr: false},
 		{name: "401 Unauthorized", statusCode: http.StatusUnauthorized, want: Unauthorized, wantErr: false},
+		{name: "403 NotLinked", statusCode: http.StatusForbidden, want: NotLinked, wantErr: false},
+		{name: "413 Rejected", statusCode: http.StatusRequestEntityTooLarge, want: Rejected, wantErr: true},
 		{name: "422 Rejected", statusCode: http.StatusUnprocessableEntity, want: Rejected, wantErr: false},
 		{name: "429 Retry", statusCode: http.StatusTooManyRequests, want: Retry, wantErr: true},
 		{name: "500 Retry", statusCode: http.StatusInternalServerError, want: Retry, wantErr: true},
@@ -213,5 +217,60 @@ func TestSendBodyContainsExactKeys(t *testing.T) {
 
 	if string(decoded["match"]) != string(match) {
 		t.Fatalf("match = %s, want %s", decoded["match"], match)
+	}
+}
+
+func TestSendRateLimitParsesRetryAfter(t *testing.T) {
+	t.Parallel()
+
+	futureDate := time.Now().UTC().Add(2 * time.Minute).Truncate(time.Second)
+
+	tests := []struct {
+		name     string
+		header   string
+		wantZero bool
+		wantMin  time.Duration
+		wantMax  time.Duration
+	}{
+		{name: "empty header", header: "", wantZero: true},
+		{name: "integer seconds", header: "30", wantMin: 30 * time.Second, wantMax: 30 * time.Second},
+		{name: "zero seconds", header: "0", wantZero: true},
+		{name: "negative seconds", header: "-5", wantZero: true},
+		{name: "invalid value", header: "soon", wantZero: true},
+		{name: "http date future", header: futureDate.Format(http.TimeFormat), wantMin: 110 * time.Second, wantMax: 125 * time.Second},
+		{name: "http date past", header: time.Now().UTC().Add(-time.Minute).Format(http.TimeFormat), wantZero: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.header != "" {
+					w.Header().Set("Retry-After", tc.header)
+				}
+				w.WriteHeader(http.StatusTooManyRequests)
+			}))
+			defer srv.Close()
+
+			u := New(srv.URL, "tok-429")
+			got, err := u.Send(context.Background(), "LA1", 42, json.RawMessage(`{"gameId":42,"queueId":2400}`))
+			if got != Retry {
+				t.Fatalf("Send() result = %v, want Retry", got)
+			}
+			var rlErr *RateLimitError
+			if !errors.As(err, &rlErr) {
+				t.Fatalf("Send() error = %T (%v), want *RateLimitError", err, err)
+			}
+			if tc.wantZero {
+				if rlErr.RetryAfter != 0 {
+					t.Fatalf("RetryAfter = %v, want 0", rlErr.RetryAfter)
+				}
+				return
+			}
+			if rlErr.RetryAfter < tc.wantMin || rlErr.RetryAfter > tc.wantMax {
+				t.Fatalf("RetryAfter = %v, want in [%v, %v]", rlErr.RetryAfter, tc.wantMin, tc.wantMax)
+			}
+		})
 	}
 }

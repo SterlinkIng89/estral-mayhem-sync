@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	stdsync "sync"
 	"testing"
 	"time"
@@ -652,5 +654,93 @@ func TestRunIgnoresTransientReconcileError(t *testing.T) {
 	got := up.sentIDs()
 	if len(got) != 1 || got[0] != missedID {
 		t.Fatalf("sent IDs = %v, want [%d]", got, missedID)
+	}
+}
+
+func TestRunStopsAndReturnsErrNotLinkedLeavingItemPending(t *testing.T) {
+	gameFixture := loadFixtureGame(t)
+
+	client := &fakeClient{
+		summoner: lcu.Summoner{PUUID: "puuid-1"},
+		matches: []lcu.MatchSummary{
+			{GameID: 1772974944, QueueID: 2400, PlatformID: "REGION"},
+			{GameID: 1773154764, QueueID: 2400, PlatformID: "REGION"},
+		},
+		games: map[int64]json.RawMessage{
+			1772974944: gameFixture,
+			1773154764: gameFixture,
+		},
+	}
+	q := newFakeQueue()
+	up := newFakeUploader(uploader.NotLinked)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	err := Run(ctx, Deps{
+		Client:   client,
+		Queue:    q,
+		Uploader: up,
+		Events:   make(chan lcu.PhaseEvent),
+		Platform: "REGION",
+	})
+	if !errors.Is(err, ErrNotLinked) {
+		t.Fatalf("Run() error = %v, want ErrNotLinked", err)
+	}
+	if up.callCount() != 1 {
+		t.Fatalf("upload call count = %d, want 1 (must stop immediately on NotLinked)", up.callCount())
+	}
+	if q.isSent(1772974944) {
+		t.Fatal("expected game 1772974944 not to be marked sent on NotLinked")
+	}
+	if q.failCount(1772974944) != 0 {
+		t.Fatalf("expected MarkFailed not to be called on NotLinked, got %d", q.failCount(1772974944))
+	}
+	if got := q.pendingIDs(); len(got) != 2 || got[0] != 1772974944 {
+		t.Fatalf("pending IDs = %v, want both items still pending", got)
+	}
+}
+
+func TestDrainQueueLogsSendErrors(t *testing.T) {
+	gameFixture := loadFixtureGame(t)
+
+	client := &fakeClient{
+		summoner: lcu.Summoner{PUUID: "puuid-1"},
+		games: map[int64]json.RawMessage{
+			1772974944: gameFixture,
+		},
+	}
+	q := newFakeQueue()
+	q.Enqueue(1772974944, "REGION")
+
+	up := newFakeUploader(uploader.Retry)
+	up.errs[1772974944] = &uploader.RateLimitError{RetryAfter: 15 * time.Second}
+
+	var mu stdsync.Mutex
+	var logs []string
+	logf := func(format string, args ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		logs = append(logs, fmt.Sprintf(format, args...))
+	}
+
+	err := drainQueue(context.Background(), Deps{
+		Client:   client,
+		Queue:    q,
+		Uploader: up,
+		Platform: "REGION",
+		Logf:     logf,
+	})
+	if err != nil {
+		t.Fatalf("drainQueue() unexpected error: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(logs) != 1 {
+		t.Fatalf("log count = %d, want 1 (%v)", len(logs), logs)
+	}
+	if !strings.Contains(logs[0], "1772974944") || !strings.Contains(logs[0], "429") {
+		t.Fatalf("log = %q, expected game ID and 429 error", logs[0])
 	}
 }

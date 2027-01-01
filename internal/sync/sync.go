@@ -25,6 +25,9 @@ const (
 // ErrUnauthorized is returned by Run when the uploader receives HTTP 401 so the caller can re-pair.
 var ErrUnauthorized = errors.New("sync: uploader returned unauthorized")
 
+// ErrNotLinked is returned by Run when the uploader receives HTTP 403 so the caller can re-link.
+var ErrNotLinked = errors.New("sync: uploader returned account not linked")
+
 // Client is the minimal LCU REST client interface required by the sync loop.
 type Client interface {
 	CurrentSummoner(ctx context.Context) (lcu.Summoner, error)
@@ -59,6 +62,7 @@ type Deps struct {
 	Events         <-chan lcu.PhaseEvent
 	Platform       string
 	ReconcileEvery time.Duration
+	Logf           func(string, ...any)
 }
 
 // Backfill lists recent matches from the LCU and enqueues queueId 2400 matches.
@@ -181,12 +185,17 @@ func drainQueue(ctx context.Context, d Deps) error {
 		}
 
 		platform := resolvePlatform(item.PlatformID, d.Platform)
-		res, _ := d.Uploader.Send(ctx, platform, item.GameID, raw)
+		res, err := d.Uploader.Send(ctx, platform, item.GameID, raw)
+		if err != nil && d.Logf != nil {
+			d.Logf("sync: upload failed for game %d: %v", item.GameID, err)
+		}
 		switch res {
 		case uploader.Created, uploader.Duplicate, uploader.Rejected:
 			_ = d.Queue.MarkSent(item.GameID)
 		case uploader.Unauthorized:
 			return ErrUnauthorized
+		case uploader.NotLinked:
+			return ErrNotLinked
 		default:
 			_ = d.Queue.MarkFailed(item.GameID)
 			return nil
