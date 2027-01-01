@@ -11,8 +11,12 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 )
+
+// ErrEmptyPlatformID is returned when the LCU region-locale endpoint returns an empty region.
+var ErrEmptyPlatformID = errors.New("lcu: empty platform id")
 
 const (
 	loopbackHost   = "127.0.0.1"
@@ -31,6 +35,19 @@ type Client struct {
 type Summoner struct {
 	PUUID    string `json:"puuid"`
 	GameName string `json:"gameName"`
+	TagLine  string `json:"tagLine"`
+}
+
+// Identity contains the signed-in player's Riot ID and platform identifiers from the LCU API.
+type Identity struct {
+	PUUID      string
+	GameName   string
+	TagLine    string
+	PlatformID string
+}
+
+type regionLocaleResponse struct {
+	Region string `json:"region"`
 }
 
 // MatchSummary contains summary metadata for a match returned by the LCU match history API.
@@ -99,6 +116,42 @@ func (c *Client) CurrentSummoner(ctx context.Context) (Summoner, error) {
 		return Summoner{}, fmt.Errorf("lcu: decode current summoner: %w", err)
 	}
 	return summoner, nil
+}
+
+// PlatformID fetches the client region identifier from GET /riotclient/region-locale.
+func (c *Client) PlatformID(ctx context.Context) (string, error) {
+	body, err := c.get(ctx, "/riotclient/region-locale")
+	if err != nil {
+		return "", err
+	}
+
+	var payload regionLocaleResponse
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return "", fmt.Errorf("lcu: decode region locale: %w", err)
+	}
+	region := strings.TrimSpace(payload.Region)
+	if region == "" {
+		return "", ErrEmptyPlatformID
+	}
+	return region, nil
+}
+
+// Identity fetches the signed-in summoner and platform ID from the LCU API.
+func (c *Client) Identity(ctx context.Context) (Identity, error) {
+	summoner, err := c.CurrentSummoner(ctx)
+	if err != nil {
+		return Identity{}, err
+	}
+	platformID, err := c.PlatformID(ctx)
+	if err != nil {
+		return Identity{}, err
+	}
+	return Identity{
+		PUUID:      summoner.PUUID,
+		GameName:   summoner.GameName,
+		TagLine:    summoner.TagLine,
+		PlatformID: platformID,
+	}, nil
 }
 
 // MatchList fetches match summaries from GET /lol-match-history/v1/products/lol/{puuid}/matches.

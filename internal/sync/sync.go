@@ -12,16 +12,21 @@ import (
 )
 
 const (
-	mayhemQueueID = 2400
-	backfillBegin = 0
-	backfillEnd   = 50
-	latestBegin   = 0
-	latestEnd     = 1
-	drainInterval = 1 * time.Second
+	mayhemQueueID     = 2400
+	backfillBegin     = 0
+	backfillEnd       = 50
+	latestBegin       = 0
+	latestEnd         = 1
+	reconcileEnd      = 20
+	drainInterval     = 1 * time.Second
+	reconcileInterval = 5 * time.Minute
 )
 
 // ErrUnauthorized is returned by Run when the uploader receives HTTP 401 so the caller can re-pair.
 var ErrUnauthorized = errors.New("sync: uploader returned unauthorized")
+
+// ErrNotLinked is returned by Run when the uploader receives HTTP 403 so the caller can re-link.
+var ErrNotLinked = errors.New("sync: uploader returned account not linked")
 
 // Client is the minimal LCU REST client interface required by the sync loop.
 type Client interface {
@@ -51,11 +56,15 @@ var (
 
 // Deps holds dependencies for Backfill and Run.
 type Deps struct {
-	Client   Client
-	Queue    Queue
-	Uploader Uploader
-	Events   <-chan lcu.PhaseEvent
-	Platform string
+	Client         Client
+	Queue          Queue
+	Uploader       Uploader
+	Events         <-chan lcu.PhaseEvent
+	SyncNow        <-chan struct{}
+	Platform       string
+	ReconcileEvery time.Duration
+	OnSynced       func(time.Time)
+	Logf           func(string, ...any)
 }
 
 // Backfill lists recent matches from the LCU and enqueues queueId 2400 matches.
@@ -81,14 +90,50 @@ func Run(ctx context.Context, d Deps) error {
 		return err
 	}
 
-	if err := drainQueue(ctx, d); err != nil {
+	var rateLimitUntil time.Time
+	recordDelay := func(delay time.Duration) {
+		if delay > 0 {
+			rateLimitUntil = time.Now().Add(delay)
+		}
+	}
+	drain := func() error {
+		if !rateLimitUntil.IsZero() && time.Now().Before(rateLimitUntil) {
+			return nil
+		}
+		delay, err := drainQueue(ctx, d)
+		recordDelay(delay)
 		return err
+	}
+	syncRange := func(begin, end int) error {
+		if err := enqueueRange(ctx, d, begin, end); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if d.Logf != nil {
+				d.Logf("sync: failed to list matches (%d..%d): %v", begin, end, err)
+			}
+			return nil
+		}
+		return drain()
+	}
+
+	if err := drain(); err != nil {
+		return err
+	}
+
+	reconcileEvery := d.ReconcileEvery
+	if reconcileEvery <= 0 {
+		reconcileEvery = reconcileInterval
 	}
 
 	ticker := time.NewTicker(drainInterval)
 	defer ticker.Stop()
 
+	reconcileTicker := time.NewTicker(reconcileEvery)
+	defer reconcileTicker.Stop()
+
 	events := d.Events
+	syncNow := d.SyncNow
 	for {
 		select {
 		case <-ctx.Done():
@@ -101,17 +146,23 @@ func Run(ctx context.Context, d Deps) error {
 			if !lcu.IsGameEnd(ev.Phase) {
 				continue
 			}
-			if err := enqueueRange(ctx, d, latestBegin, latestEnd); err != nil {
-				if ctx.Err() != nil {
-					return ctx.Err()
-				}
+			if err := syncRange(latestBegin, latestEnd); err != nil {
+				return err
+			}
+		case _, ok := <-syncNow:
+			if !ok {
+				syncNow = nil
 				continue
 			}
-			if err := drainQueue(ctx, d); err != nil {
+			if err := syncRange(0, reconcileEnd); err != nil {
+				return err
+			}
+		case <-reconcileTicker.C:
+			if err := syncRange(0, reconcileEnd); err != nil {
 				return err
 			}
 		case <-ticker.C:
-			if err := drainQueue(ctx, d); err != nil {
+			if err := drain(); err != nil {
 				return err
 			}
 		}
@@ -136,24 +187,27 @@ func enqueueRange(ctx context.Context, d Deps, begin, end int) error {
 	return nil
 }
 
-func drainQueue(ctx context.Context, d Deps) error {
+func drainQueue(ctx context.Context, d Deps) (time.Duration, error) {
 	for {
 		if err := ctx.Err(); err != nil {
-			return err
+			return 0, err
 		}
 
 		item, ok := d.Queue.Next()
 		if !ok {
-			return nil
+			return 0, nil
 		}
 
 		raw, err := d.Client.Game(ctx, item.GameID)
 		if err != nil {
 			if ctx.Err() != nil {
-				return ctx.Err()
+				return 0, ctx.Err()
+			}
+			if d.Logf != nil {
+				d.Logf("sync: failed to fetch game %d: %v", item.GameID, err)
 			}
 			_ = d.Queue.MarkFailed(item.GameID)
-			return nil
+			return 0, nil
 		}
 
 		if !uploader.IsMayhem(raw) {
@@ -162,15 +216,29 @@ func drainQueue(ctx context.Context, d Deps) error {
 		}
 
 		platform := resolvePlatform(item.PlatformID, d.Platform)
-		res, _ := d.Uploader.Send(ctx, platform, item.GameID, raw)
+		res, err := d.Uploader.Send(ctx, platform, item.GameID, raw)
+		if err != nil && d.Logf != nil {
+			d.Logf("sync: upload failed for game %d: %v", item.GameID, err)
+		}
 		switch res {
-		case uploader.Created, uploader.Duplicate, uploader.Rejected:
+		case uploader.Created, uploader.Duplicate:
+			_ = d.Queue.MarkSent(item.GameID)
+			if d.OnSynced != nil {
+				d.OnSynced(time.Now())
+			}
+		case uploader.Rejected:
 			_ = d.Queue.MarkSent(item.GameID)
 		case uploader.Unauthorized:
-			return ErrUnauthorized
+			return 0, ErrUnauthorized
+		case uploader.NotLinked:
+			return 0, ErrNotLinked
 		default:
 			_ = d.Queue.MarkFailed(item.GameID)
-			return nil
+			var rlErr *uploader.RateLimitError
+			if errors.As(err, &rlErr) && rlErr.RetryAfter > 0 {
+				return rlErr.RetryAfter, nil
+			}
+			return 0, nil
 		}
 	}
 }

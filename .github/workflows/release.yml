@@ -28,9 +28,14 @@ jobs:
           GOOS: windows
           GOARCH: amd64
           TAG: ${{ github.ref_name }}
+          INSIGHT_API_BASE: ${{ vars.INSIGHT_API_BASE }}
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          go build -trimpath -ldflags "-H=windowsgui -s -w -X main.version=$env:TAG" -o dist/mayhem-sync.exe ./cmd/mayhem-sync
+          $ldflags = "-H=windowsgui -s -w -X main.version=$env:TAG -X github.com/SterlinkIng89/estral-mayhem-sync/internal/config.Mode=prod"
+          if ($env:INSIGHT_API_BASE) {
+            $ldflags = "$ldflags -X github.com/SterlinkIng89/estral-mayhem-sync/internal/config.DefaultAPIBase=$env:INSIGHT_API_BASE"
+          }
+          go build -trimpath -ldflags $ldflags -o dist/mayhem-sync.exe ./cmd/mayhem-sync
 
       - name: Generate SHA256 checksums
         shell: pwsh

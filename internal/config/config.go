@@ -4,17 +4,33 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 )
+
+// Mode selects the runtime environment ("dev" or "prod").
+// Release builds override it to "prod" via -ldflags.
+var Mode = "dev"
+
+// DefaultAPIBase is the default production Estral Insight API base URL.
+var DefaultAPIBase = "https://endpoints.estralinsight.com"
+
+// DefaultDevAPIBase is the default local development API base URL.
+var DefaultDevAPIBase = "http://localhost:3001"
 
 const (
-	// DefaultAPIBase is the default Estral Insight API base URL.
-	DefaultAPIBase = "https://insight.estral.example"
-
-	dirName  = "EstralMayhemSync"
-	fileName = "config.json"
+	dirName    = "EstralMayhemSync"
+	devDirName = "EstralMayhemSync-Dev"
+	fileName   = "config.json"
 )
+
+// IsDev reports whether the agent is running in development mode.
+func IsDev() bool {
+	return Mode == "dev"
+}
 
 // Config holds persisted agent settings and the device pairing token.
 type Config struct {
@@ -24,8 +40,12 @@ type Config struct {
 }
 
 func defaultConfig() Config {
+	apiBase := DefaultAPIBase
+	if IsDev() {
+		apiBase = DefaultDevAPIBase
+	}
 	return Config{
-		APIBase: DefaultAPIBase,
+		APIBase: apiBase,
 	}
 }
 
@@ -34,10 +54,14 @@ func configDir() (string, error) {
 	if appData == "" {
 		return "", errors.New("config: APPDATA environment variable is not set")
 	}
-	return filepath.Join(appData, dirName), nil
+	name := dirName
+	if IsDev() {
+		name = devDirName
+	}
+	return filepath.Join(appData, name), nil
 }
 
-// Dir returns %APPDATA%\EstralMayhemSync, creating it with mode 0700 if needed.
+// Dir returns the environment-specific %APPDATA% directory, creating it with mode 0700 if needed.
 func Dir() (string, error) {
 	dir, err := configDir()
 	if err != nil {
@@ -69,7 +93,30 @@ func Load() (Config, error) {
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return Config{}, fmt.Errorf("config: parse %q: %w", cfgPath, err)
 	}
+	if err := validateAPIBase(cfg.APIBase); err != nil {
+		return Config{}, err
+	}
 	return cfg, nil
+}
+
+func validateAPIBase(rawURL string) error {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Hostname() == "" {
+		return fmt.Errorf("config: invalid apiBase %q", rawURL)
+	}
+	if strings.EqualFold(u.Scheme, "https") {
+		return nil
+	}
+	if strings.EqualFold(u.Scheme, "http") {
+		host := u.Hostname()
+		if strings.EqualFold(host, "localhost") {
+			return nil
+		}
+		if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+			return nil
+		}
+	}
+	return fmt.Errorf("config: apiBase %q must use https (or http for loopback)", rawURL)
 }
 
 // Save atomically writes c to config.json using a temporary file and rename with mode 0600.

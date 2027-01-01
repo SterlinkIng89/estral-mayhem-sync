@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	stdsync "sync"
 	"testing"
 	"time"
@@ -23,12 +26,14 @@ type fakeClient struct {
 	err      error
 	gameErr  map[int64]error
 	calls    int
+	errCalls int
 }
 
 func (f *fakeClient) CurrentSummoner(context.Context) (lcu.Summoner, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.err != nil {
+		f.errCalls++
 		return lcu.Summoner{}, f.err
 	}
 	return f.summoner, nil
@@ -63,6 +68,24 @@ func (f *fakeClient) setMatches(matches []lcu.MatchSummary) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.matches = matches
+}
+
+func (f *fakeClient) setErr(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.err = err
+}
+
+func (f *fakeClient) callCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
+func (f *fakeClient) errCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.errCalls
 }
 
 type fakeQueue struct {
@@ -495,5 +518,292 @@ func TestRunCapturesNewGameOnEndOfGameEvent(t *testing.T) {
 	got := up.sentIDs()
 	if len(got) != 1 || got[0] != 1772974944 {
 		t.Fatalf("sent IDs = %v, want [1772974944]", got)
+	}
+}
+
+func TestRunReconcilesMissedMatchWithoutEvent(t *testing.T) {
+	gameFixture := loadFixtureGame(t)
+	startGoroutines := runtime.NumGoroutine()
+
+	const (
+		existingID  int64 = 1773154764
+		missedID    int64 = 1772974944
+		nonMayhemID int64 = 1770784285
+	)
+
+	client := &fakeClient{
+		summoner: lcu.Summoner{PUUID: "puuid-1"},
+		matches: []lcu.MatchSummary{
+			{GameID: existingID, QueueID: 2400, PlatformID: "REGION"},
+		},
+		games: map[int64]json.RawMessage{
+			existingID: gameFixture,
+			missedID:   gameFixture,
+		},
+	}
+	q := newFakeQueue()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	up := newFakeUploader(uploader.Created)
+	up.onSend = func(call uploadCall) {
+		switch call.gameID {
+		case existingID:
+			// Simulate a missed game-end event and a non-Mayhem match appearing after startup.
+			client.setMatches([]lcu.MatchSummary{
+				{GameID: missedID, QueueID: 2400, PlatformID: "REGION"},
+				{GameID: nonMayhemID, QueueID: 720, PlatformID: "REGION"},
+				{GameID: existingID, QueueID: 2400, PlatformID: "REGION"},
+			})
+		case missedID:
+			cancel()
+		}
+	}
+
+	err := Run(ctx, Deps{
+		Client:         client,
+		Queue:          q,
+		Uploader:       up,
+		Events:         make(chan lcu.PhaseEvent),
+		Platform:       "REGION",
+		ReconcileEvery: 10 * time.Millisecond,
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run() error = %v, want context.Canceled", err)
+	}
+
+	got := up.sentIDs()
+	if len(got) != 2 || got[0] != existingID || got[1] != missedID {
+		t.Fatalf("sent IDs = %v, want [%d %d]", got, existingID, missedID)
+	}
+	if q.isSent(nonMayhemID) {
+		t.Fatalf("non-Mayhem game %d must never be enqueued", nonMayhemID)
+	}
+	for _, id := range q.pendingIDs() {
+		if id == nonMayhemID {
+			t.Fatalf("non-Mayhem game %d must never be pending", nonMayhemID)
+		}
+	}
+	if gotG := runtime.NumGoroutine(); gotG > startGoroutines {
+		t.Fatalf("goroutine count after cancel = %d, want <= %d", gotG, startGoroutines)
+	}
+}
+
+func TestRunIgnoresTransientReconcileError(t *testing.T) {
+	gameFixture := loadFixtureGame(t)
+	const missedID int64 = 1772974944
+
+	client := &fakeClient{
+		summoner: lcu.Summoner{PUUID: "puuid-1"},
+		matches:  []lcu.MatchSummary{},
+		games: map[int64]json.RawMessage{
+			missedID: gameFixture,
+		},
+	}
+	q := newFakeQueue()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	up := newFakeUploader(uploader.Created)
+	up.onSend = func(call uploadCall) {
+		if call.gameID == missedID {
+			cancel()
+		}
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- Run(ctx, Deps{
+			Client:         client,
+			Queue:          q,
+			Uploader:       up,
+			Events:         make(chan lcu.PhaseEvent),
+			Platform:       "REGION",
+			ReconcileEvery: 10 * time.Millisecond,
+		})
+	}()
+
+	// Wait for the initial backfill call, inject a transient error, then recover.
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for client.callCount() < 1 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	client.setErr(errors.New("temporary lcu error"))
+	for client.errCount() < 1 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if client.errCount() < 1 {
+		cancel()
+		t.Fatal("expected at least one transient reconcile error before recovery")
+	}
+	client.setErr(nil)
+	client.setMatches([]lcu.MatchSummary{
+		{GameID: missedID, QueueID: 2400, PlatformID: "REGION"},
+	})
+
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Run() error = %v, want context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		cancel()
+		t.Fatal("Run() did not upload missed match after transient reconcile error")
+	}
+
+	got := up.sentIDs()
+	if len(got) != 1 || got[0] != missedID {
+		t.Fatalf("sent IDs = %v, want [%d]", got, missedID)
+	}
+}
+
+func TestRunStopsAndReturnsErrNotLinkedLeavingItemPending(t *testing.T) {
+	gameFixture := loadFixtureGame(t)
+
+	client := &fakeClient{
+		summoner: lcu.Summoner{PUUID: "puuid-1"},
+		matches: []lcu.MatchSummary{
+			{GameID: 1772974944, QueueID: 2400, PlatformID: "REGION"},
+			{GameID: 1773154764, QueueID: 2400, PlatformID: "REGION"},
+		},
+		games: map[int64]json.RawMessage{
+			1772974944: gameFixture,
+			1773154764: gameFixture,
+		},
+	}
+	q := newFakeQueue()
+	up := newFakeUploader(uploader.NotLinked)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	err := Run(ctx, Deps{
+		Client:   client,
+		Queue:    q,
+		Uploader: up,
+		Events:   make(chan lcu.PhaseEvent),
+		Platform: "REGION",
+	})
+	if !errors.Is(err, ErrNotLinked) {
+		t.Fatalf("Run() error = %v, want ErrNotLinked", err)
+	}
+	if up.callCount() != 1 {
+		t.Fatalf("upload call count = %d, want 1 (must stop immediately on NotLinked)", up.callCount())
+	}
+	if q.isSent(1772974944) {
+		t.Fatal("expected game 1772974944 not to be marked sent on NotLinked")
+	}
+	if q.failCount(1772974944) != 0 {
+		t.Fatalf("expected MarkFailed not to be called on NotLinked, got %d", q.failCount(1772974944))
+	}
+	if got := q.pendingIDs(); len(got) != 2 || got[0] != 1772974944 {
+		t.Fatalf("pending IDs = %v, want both items still pending", got)
+	}
+}
+
+func TestDrainQueueLogsSendErrors(t *testing.T) {
+	gameFixture := loadFixtureGame(t)
+
+	client := &fakeClient{
+		summoner: lcu.Summoner{PUUID: "puuid-1"},
+		games: map[int64]json.RawMessage{
+			1772974944: gameFixture,
+		},
+	}
+	q := newFakeQueue()
+	q.Enqueue(1772974944, "REGION")
+
+	up := newFakeUploader(uploader.Retry)
+	up.errs[1772974944] = &uploader.RateLimitError{RetryAfter: 15 * time.Second}
+
+	var mu stdsync.Mutex
+	var logs []string
+	logf := func(format string, args ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		logs = append(logs, fmt.Sprintf(format, args...))
+	}
+
+	_, err := drainQueue(context.Background(), Deps{
+		Client:   client,
+		Queue:    q,
+		Uploader: up,
+		Platform: "REGION",
+		Logf:     logf,
+	})
+	if err != nil {
+		t.Fatalf("drainQueue() unexpected error: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(logs) != 1 {
+		t.Fatalf("log count = %d, want 1 (%v)", len(logs), logs)
+	}
+	if !strings.Contains(logs[0], "1772974944") || !strings.Contains(logs[0], "429") {
+		t.Fatalf("log = %q, expected game ID and 429 error", logs[0])
+	}
+}
+
+func TestRunSyncNowTriggersUploadAndCallsOnSynced(t *testing.T) {
+	gameFixture := loadFixtureGame(t)
+	const gameID int64 = 1772974944
+
+	client := &fakeClient{
+		summoner: lcu.Summoner{PUUID: "puuid-1"},
+		matches:  []lcu.MatchSummary{},
+		games: map[int64]json.RawMessage{
+			gameID: gameFixture,
+		},
+	}
+	q := newFakeQueue()
+	syncNow := make(chan struct{}, 1)
+	var syncedAt time.Time
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	up := newFakeUploader(uploader.Created)
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- Run(ctx, Deps{
+			Client:   client,
+			Queue:    q,
+			Uploader: up,
+			Events:   make(chan lcu.PhaseEvent),
+			SyncNow:  syncNow,
+			Platform: "REGION",
+			OnSynced: func(ts time.Time) {
+				syncedAt = ts
+				cancel()
+			},
+		})
+	}()
+
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for client.callCount() < 1 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+
+	client.setMatches([]lcu.MatchSummary{
+		{GameID: gameID, QueueID: 2400, PlatformID: "REGION"},
+	})
+	syncNow <- struct{}{}
+
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Run() error = %v, want context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		cancel()
+		t.Fatal("Run() did not trigger sync on SyncNow")
+	}
+
+	if syncedAt.IsZero() {
+		t.Fatal("expected OnSynced callback to be called with timestamp")
+	}
+	if got := up.sentIDs(); len(got) != 1 || got[0] != gameID {
+		t.Fatalf("sent IDs = %v, want [%d]", got, gameID)
 	}
 }

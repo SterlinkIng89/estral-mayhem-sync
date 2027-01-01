@@ -62,13 +62,18 @@ func TestPairPendingThenAuthorized(t *testing.T) {
 	defer srv.Close()
 	srvURL = srv.URL
 
-	var openedURL string
-	token, err := Pair(context.Background(), srv.URL+"/", func(u string) error {
+	var openedURL, gotCode string
+	token, err := PairWithCode(context.Background(), srv.URL+"/", func(u string) error {
 		openedURL = u
 		return nil
+	}, func(code string) {
+		gotCode = code
 	})
 	if err != nil {
-		t.Fatalf("Pair() unexpected error: %v", err)
+		t.Fatalf("PairWithCode() unexpected error: %v", err)
+	}
+	if gotCode != pairCode {
+		t.Fatalf("onCode = %q, want %q", gotCode, pairCode)
 	}
 	if token != wantToken {
 		t.Fatalf("Pair() token = %q, want %q", token, wantToken)
@@ -227,5 +232,51 @@ func TestOpenBrowserRejectsDisallowedURL(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "disallowed") {
 		t.Fatalf("OpenBrowser() err = %v, expected disallowed URL error", err)
+	}
+}
+
+func TestPairRetriesTransientStatusErrors(t *testing.T) {
+	setFastPollInterval(t, 5*time.Millisecond)
+
+	var statusCalls atomic.Int32
+	var srvURL string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/mayhem/pair/start":
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"code":         "RTY12345",
+				"expiresAt":    time.Now().Add(10 * time.Minute).UTC().Format(time.RFC3339),
+				"authorizeUrl": srvURL + "/pair?code=RTY12345",
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/mayhem/pair/status":
+			call := statusCalls.Add(1)
+			switch call {
+			case 1:
+				w.WriteHeader(http.StatusInternalServerError)
+			case 2:
+				w.WriteHeader(http.StatusTooManyRequests)
+			default:
+				_ = json.NewEncoder(w).Encode(map[string]string{
+					"status": "authorized",
+					"token":  "recovered-token",
+				})
+			}
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	srvURL = srv.URL
+
+	token, err := Pair(context.Background(), srv.URL, func(string) error { return nil })
+	if err != nil {
+		t.Fatalf("Pair() unexpected error: %v", err)
+	}
+	if token != "recovered-token" {
+		t.Fatalf("Pair() token = %q, want %q", token, "recovered-token")
+	}
+	if got := statusCalls.Load(); got != 3 {
+		t.Fatalf("status poll count = %d, want 3", got)
 	}
 }

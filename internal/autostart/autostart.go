@@ -5,10 +5,23 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/SterlinkIng89/estral-mayhem-sync/internal/config"
 	"golang.org/x/sys/windows/registry"
 )
 
-const valueName = "EstralMayhemSync"
+const (
+	prodValueName = "EstralMayhemSync"
+	devValueName  = "EstralMayhemSyncDev"
+)
+
+var valueName = resolveValueName()
+
+func resolveValueName() string {
+	if config.IsDev() {
+		return devValueName
+	}
+	return prodValueName
+}
 
 // runKeyPath is injectable so tests can target a throwaway HKCU subkey.
 var runKeyPath = `Software\Microsoft\Windows\CurrentVersion\Run`

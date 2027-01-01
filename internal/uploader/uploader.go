@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -26,7 +27,21 @@ const (
 	Retry
 	Unauthorized
 	Rejected
+	NotLinked
 )
+
+// RateLimitError is returned when the ingest endpoint responds with HTTP 429.
+// RetryAfter is zero when the Retry-After header is absent or invalid.
+type RateLimitError struct {
+	RetryAfter time.Duration
+}
+
+func (e *RateLimitError) Error() string {
+	if e.RetryAfter > 0 {
+		return fmt.Sprintf("uploader: ingest returned HTTP 429 (retry after %s)", e.RetryAfter)
+	}
+	return "uploader: ingest returned HTTP 429"
+}
 
 // Uploader sends ARAM Mayhem matches to the backend ingest endpoint.
 type Uploader struct {
@@ -87,18 +102,44 @@ func (u *Uploader) Send(ctx context.Context, platformID string, gameID int64, ma
 		_ = resp.Body.Close()
 	}()
 
-	switch {
-	case resp.StatusCode == http.StatusCreated:
+	switch resp.StatusCode {
+	case http.StatusCreated:
 		return Created, nil
-	case resp.StatusCode == http.StatusOK:
+	case http.StatusOK:
 		return Duplicate, nil
-	case resp.StatusCode == http.StatusUnauthorized:
+	case http.StatusUnauthorized:
 		return Unauthorized, nil
-	case resp.StatusCode == http.StatusUnprocessableEntity:
+	case http.StatusForbidden:
+		return NotLinked, nil
+	case http.StatusRequestEntityTooLarge:
+		return Rejected, fmt.Errorf("uploader: ingest returned HTTP %d", resp.StatusCode)
+	case http.StatusUnprocessableEntity:
 		return Rejected, nil
-	case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= http.StatusInternalServerError:
-		return Retry, fmt.Errorf("uploader: ingest returned HTTP %d", resp.StatusCode)
+	case http.StatusTooManyRequests:
+		return Retry, &RateLimitError{RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After"))}
 	default:
+		if resp.StatusCode >= http.StatusInternalServerError {
+			return Retry, fmt.Errorf("uploader: ingest returned HTTP %d", resp.StatusCode)
+		}
 		return Rejected, fmt.Errorf("uploader: ingest returned unexpected HTTP %d", resp.StatusCode)
 	}
+}
+
+func parseRetryAfter(header string) time.Duration {
+	header = strings.TrimSpace(header)
+	if header == "" {
+		return 0
+	}
+	if secs, err := strconv.Atoi(header); err == nil {
+		if secs > 0 {
+			return time.Duration(secs) * time.Second
+		}
+		return 0
+	}
+	if t, err := http.ParseTime(header); err == nil {
+		if d := time.Until(t); d > 0 {
+			return d
+		}
+	}
+	return 0
 }

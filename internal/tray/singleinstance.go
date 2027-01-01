@@ -3,16 +3,22 @@ package tray
 import (
 	"sync"
 
+	"github.com/SterlinkIng89/estral-mayhem-sync/internal/config"
 	"golang.org/x/sys/windows"
 )
 
-const mutexName = `Local\EstralMayhemSync`
+func mutexName() string {
+	if config.IsDev() {
+		return `Local\EstralMayhemSync-Dev`
+	}
+	return `Local\EstralMayhemSync`
+}
 
 // Acquire tries to obtain the single-instance named Windows mutex.
 // It returns ok=false when another instance (or caller in this process)
 // already holds the mutex.
 func Acquire() (release func(), ok bool) {
-	name, err := windows.UTF16PtrFromString(mutexName)
+	name, err := windows.UTF16PtrFromString(mutexName())
 	if err != nil {
 		return nil, false
 	}
