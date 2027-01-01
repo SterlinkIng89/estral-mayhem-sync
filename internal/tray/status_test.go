@@ -193,3 +193,31 @@ func TestTrayIconAssets(t *testing.T) {
 		})
 	}
 }
+
+func TestIconForState(t *testing.T) {
+	tests := []struct {
+		name  string
+		state State
+		want  []byte
+	}{
+		{name: "idle", state: StateIdle, want: iconIdle},
+		{name: "connected", state: StateConnected, want: iconConnected},
+		{name: "syncing", state: StateSyncing, want: iconSyncing},
+		{name: "unpaired", state: StateUnpaired, want: iconUnpaired},
+		{name: "error", state: StateError, want: iconError},
+	}
+
+	seen := make(map[string]State, len(tests))
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := iconForState(tc.state)
+			if !bytes.Equal(got, tc.want) {
+				t.Errorf("iconForState(%v) returned unexpected icon bytes", tc.state)
+			}
+			if prev, dup := seen[string(got)]; dup {
+				t.Errorf("iconForState(%v) shares icon bytes with %v", tc.state, prev)
+			}
+			seen[string(got)] = tc.state
+		})
+	}
+}
