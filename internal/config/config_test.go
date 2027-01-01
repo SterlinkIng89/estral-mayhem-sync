@@ -158,3 +158,100 @@ func TestLoadReturnsErrorOnMalformedJSON(t *testing.T) {
 		t.Fatal("Load() expected error on malformed JSON, got nil")
 	}
 }
+
+func TestNotificationsOnDefaultsAndExplicitValues(t *testing.T) {
+	enabled := true
+	disabled := false
+
+	cases := []struct {
+		name string
+		cfg  config.Config
+		want bool
+	}{
+		{name: "nil", cfg: config.Config{}, want: true},
+		{name: "true", cfg: config.Config{NotificationsEnabled: &enabled}, want: true},
+		{name: "false", cfg: config.Config{NotificationsEnabled: &disabled}, want: false},
+	}
+
+	for _, tc := range cases {
+		if got := tc.cfg.NotificationsOn(); got != tc.want {
+			t.Fatalf("NotificationsOn() for %s = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestLoadLegacyConfigWithoutNotificationsEnabled(t *testing.T) {
+	appData := t.TempDir()
+	t.Setenv("APPDATA", appData)
+
+	dir := filepath.Join(appData, "EstralMayhemSync")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatalf("MkdirAll() unexpected error: %v", err)
+	}
+	legacy := `{"apiBase":"https://legacy.example.com","token":"tok","autoStart":true}`
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(legacy), 0o600); err != nil {
+		t.Fatalf("WriteFile() unexpected error: %v", err)
+	}
+
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("Load() unexpected error: %v", err)
+	}
+	if cfg.NotificationsEnabled != nil {
+		t.Fatalf("NotificationsEnabled = %v, want nil", *cfg.NotificationsEnabled)
+	}
+	if !cfg.NotificationsOn() {
+		t.Fatal("NotificationsOn() = false, want true for legacy config")
+	}
+}
+
+func TestSaveAndLoadNotificationsEnabledPersistence(t *testing.T) {
+	appData := t.TempDir()
+	t.Setenv("APPDATA", appData)
+
+	disabled := false
+	if err := config.Save(config.Config{
+		APIBase:              config.DefaultAPIBase,
+		NotificationsEnabled: &disabled,
+	}); err != nil {
+		t.Fatalf("Save(false) unexpected error: %v", err)
+	}
+
+	raw, err := os.ReadFile(filepath.Join(appData, "EstralMayhemSync", "config.json"))
+	if err != nil {
+		t.Fatalf("ReadFile() unexpected error: %v", err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		t.Fatalf("Unmarshal() unexpected error: %v", err)
+	}
+	if got := string(fields["notificationsEnabled"]); got != "false" {
+		t.Fatalf("notificationsEnabled = %q, want false", got)
+	}
+
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("Load() unexpected error: %v", err)
+	}
+	if cfg.NotificationsEnabled == nil || *cfg.NotificationsEnabled {
+		t.Fatalf("NotificationsEnabled = %v, want pointer to false", cfg.NotificationsEnabled)
+	}
+	if cfg.NotificationsOn() {
+		t.Fatal("NotificationsOn() = true, want false after reload")
+	}
+
+	if err := config.Save(config.Config{APIBase: config.DefaultAPIBase}); err != nil {
+		t.Fatalf("Save(nil) unexpected error: %v", err)
+	}
+	raw, err = os.ReadFile(filepath.Join(appData, "EstralMayhemSync", "config.json"))
+	if err != nil {
+		t.Fatalf("ReadFile() unexpected error: %v", err)
+	}
+	fields = nil
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		t.Fatalf("Unmarshal() unexpected error: %v", err)
+	}
+	if _, ok := fields["notificationsEnabled"]; ok {
+		t.Fatalf("expected notificationsEnabled to be omitted when nil: %s", string(raw))
+	}
+}
